@@ -120,6 +120,9 @@ func buildSink(o plan.Output, v view.View, deps Deps) (Sink, error) {
 	case plan.SinkStderr:
 		inner = writerSink{w: deps.Stderr}
 	case plan.SinkFile:
+		if o.Sink.Templated() {
+			return fileTemplateSink{pattern: o.Sink.Path}, nil
+		}
 		if o.Sink.Exit {
 			f := &lazyFile{path: o.Sink.Path}
 			inner = writerSink{w: f, closer: f}
