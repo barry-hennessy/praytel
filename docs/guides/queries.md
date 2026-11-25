@@ -1,0 +1,242 @@
+---
+title: Filter with queries
+summary: One Starlark query language selects spans and logs within a trace. Narrow the live TUI to what you are chasing, keep only the spans that matter in a snapshot, and reuse the same selection in checks, tables and goldens.
+weight: 36
+---
+
+# Filter with queries
+
+Search finds a trace. A query says exactly which spans and logs you mean:
+every erroring span, the ones in one service, the slow calls, the logs under
+a failing component. The same query narrows the live TUI, prunes a snapshot,
+and drives a [check](../reference/praytel.1.md#checks) or a
+[table](../reference/praytel.1.md#checks).
+
+A query works one trace at a time. It never joins two traces together.
+
+Praytel has one query language: Starlark builders such as `span(...)` and
+`log(...)`. There is no second query syntax to learn, and the same text works
+on the command line, in a `.star` file and in the TUI prompt.
+
+> **Status.** This guide describes the proposed Starlark-only query language of
+> [design/STARLARK-QUERIES.md](../../design/STARLARK-QUERIES.md). The design
+> replaces the earlier `span{ ... }` query text.
+>
+> **Demos (planned).** `demo/scenarios/starlark-queries` and
+> `demo/scenarios/golden-between` will record the two walkthroughs below. They
+> are outlined, not yet built: the feature is proposed, so there is no running
+> build to capture.
+
+## Find out why a component is erroring
+
+Run the shop from [View traces](traces.md#try-it-yourself) under `--tui` and
+press `:`. A line that you type at the `:` prompt is a query: the tree and
+graph show only what it selects, in place, and the footer shows the error if
+it does not parse. Build the query up as you narrow in.
+
+**1. Every trace with an error.** Start wide:
+
+```python
+span(status = "error")
+```
+
+Only the orders that failed are left. For the shop that is the one `gift`
+order, with its error carried all the way up to `Orders.Create`.
+
+**2. The component you suspect.** Add where the error is:
+
+```python
+span(service = "payments", status = "error")
+```
+
+Now a trace shows only if `payments` itself erred, not if it merely passed an
+error along. Keyword arguments on one `span(...)` all hold on the same span.
+
+**3. The attribute that marks it.** Pin it to the data:
+
+```python
+span(service = "payments", status = "error") & span(attrs = {"card.type": "gift"})
+```
+
+A key under `attrs` is an attribute of the span. The match is on value and
+type: `"gift"` is the string, and `500` would not equal `"500"`. `&` keeps the
+spans that are in both selections.
+
+## Reproduce it without the TUI
+
+`where(...)` is the query as a pipeline stage. Away from the TUI it prunes a
+snapshot the same way the TUI prunes the tree, so you can pin a finding in a
+script or a pull request:
+
+```sh
+praytel --tui -- shop                     # then type the query after :
+praytel -e 'where(span(service = "payments", status = "error")) \
+             | snapshot("tree") | final | stdout' -- shop
+```
+
+```
+# praytel-snapshot v1
+## tree
+× payments.Gateway.Charge
+┃    unsupported card type: gift
+┃    card.type │ gift
+```
+
+`where` keeps each selected span **in place**: with its ancestors and
+descendants, so you still see where in the trace it sits. The `context`
+setting changes how much it keeps; see "Keep a golden of part of a run" below.
+
+## What a query can test
+
+A `span(...)` or `log(...)` builder holds conditions on one record. The
+keywords:
+
+| Builder | Keywords |
+|---|---|
+| `span(...)` | `name`, `service`, `component`, `kind`, `status`, `resource = {...}`, `attrs = {...}` |
+| `log(...)` | `body`, `source`, `severity`, `attrs = {...}` |
+
+A value is a literal (a string, number or bool) or a **matcher**:
+
+| Matcher | Holds when |
+|---|---|
+| `match("RE")`, `not_match("RE")` | an anchored regular expression matches / does not |
+| `glob("GLOB")` | a glob matches |
+| `contains("TEXT")` | the text contains the value |
+| `ne(v)` | not equal to `v`, same type |
+| `gt(v)`, `ge(v)`, `lt(v)`, `le(v)` | ordered (numbers, durations) |
+| `exists()` | the field is present, any value |
+| `longer_than("200ms")`, `shorter_than("1s")` | span duration |
+| `var("x")` | binds or reuses a value across a structural step |
+
+So a span in `payments` whose status is not `ok`, and that has a `card.type`:
+
+```python
+span(service = "payments", status = ne("ok"), attrs = {"card.type": exists()})
+```
+
+A comparison on a field that is not there does not match. `status = ne("ok")`
+is false on a span with no status; the match needs the field to be present and
+unequal.
+
+## Relate spans to each other
+
+Between selections, operators describe the shape of the trace:
+
+| Query | Keeps |
+|---|---|
+| `a \| b` | spans in either selection |
+| `a & b` | spans in both selections |
+| `~a` | spans not in `a` |
+| `a >> b` | each `b` somewhere below an `a` |
+| `a << b` | each `a` with a `b` somewhere below it |
+| `b.child_of(a)` | each `b` whose parent is an `a` |
+| `b.after(a)` | each `b` with an earlier sibling in `a` |
+| `a.before(b)` | each `a` with a later sibling in `b` |
+| `within(a)` | `a` and everything below it |
+| `between(a, b)` | the call chain from `a` down to `b` |
+| `count(a, at_least = N)` | `a`, only in a trace that has at least `N` (`at_most =`, `exactly =`) |
+
+So "a payments span, somewhere under it a log that says refused" is:
+
+```python
+span(service = "payments") >> log(body = contains("refused"))
+```
+
+`>>`, `<<` and `child_of` need the whole trace to decide, because a child can
+arrive before its parent. That is why they work in the TUI and in a snapshot,
+but not on the append-only stream, which prints each line as it comes.
+
+Starlark evaluates `and`, `or` and `not` itself and cannot overload them for a
+selection, so use `&`, `|` and `~`. The TUI prompt and a one-expression `-e`
+snippet refuse `and`, `or` and `not` with an error rather than do the wrong
+thing; inside a `.star` file they keep their normal Starlark meaning.
+
+## Turn a selection into a check
+
+A check wraps a selection and sets the exit code. The checks are `never`,
+`some`, `every`, `at_least`, `at_most`, `exactly` and `always`:
+
+```python
+never(span(service = "payments") >> span(service = "inventory"))
+every(span(name = "Orders.Place"), has = exactly(1, span(name = "Gateway.Charge")))
+exactly(1, span(name = "Gateway.Charge", status = "error"))
+```
+
+When a count check fails, praytel shows **near misses**: records that match the
+identity fields (`name`, `service`, `component`) of the selection but fail one
+other field, with the wanted and the actual value. A `Gateway.Charge` that
+passed instead of erroring reads:
+
+```
+FAIL exactly(1, span(name = "Gateway.Charge", status = "error")): 0 matched
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1001"}
+    status: want "error", got "ok"
+```
+
+That tells a missing span apart from a present span with the wrong value.
+
+## The TUI as a REPL
+
+The `:` prompt evaluates each line as Starlark against the current run. What
+praytel does with the result follows from its type:
+
+| You type | Type | Effect |
+|---|---|---|
+| `span(service = "payments", status = "error")` | Selection | A `where` lens on the pane; the footer shows the count. |
+| `never(span(service = "payments") >> span(service = "inventory"))` | Check | Evaluated now, per trace: pass, fail or incomplete, with the items that failed. |
+| `table(span(name = "Gateway.Charge"), columns = ["service", "attrs.card.type", "duration"])` | Output | A new pane. |
+| `slow = longer_than("200ms")` | Assignment | The name is available for the rest of the session. |
+
+`:w findings.star` writes the session's assignments and checks to a file,
+refusing volatile values (ids, timestamps). The `/` search also accepts a
+Starlark selection; fuzzy search is unchanged. The prompt completes builder
+names, matcher names and the attribute keys in the run.
+
+## Keep a golden of part of a run
+
+A golden of a whole run is in [Keep a golden of your tests'
+traces](golden-traces.md). To golden only the work between two spans, select
+the range with `between(...)` and tell `where` to add no context, so a new span
+on either side does not change the file:
+
+```python
+decode = span(name = "Handler.Decode")
+encode = span(name = "Handler.Encode")
+
+output(
+    where(between(decode, encode), context = "none")
+    | snapshot(sections = ["tree"])
+    | final
+    | file("testdata/handler.golden"),
+)
+```
+
+The `context` setting of `where`:
+
+| Value | The lens shows |
+|---|---|
+| `"path"` | Each match, its ancestors and descendants. The default and the current behaviour. |
+| `"subtree"` | Each match and its descendants. |
+| `"none"` | Each match only. |
+
+With `"subtree"` or `"none"` a kept span can have a parent the lens removed;
+the tree view writes `…` on that line and joins it to the nearest kept
+ancestor. Thus a new span between two kept spans adds no line to the golden.
+
+## Where else queries go
+
+| Place | What the query does |
+|---|---|
+| TUI `:` and `/` | Narrows the tree and graph live; type over it to re-narrow. |
+| `where(...)` stage | Prunes `tree()`, `graph()` or a `snapshot()` output. |
+| `where(...)` on the stream | Keeps matching lines; only a query one log can decide, such as `log(source = "stderr")`. |
+| [Checks](../reference/praytel.1.md#checks) | `never`, `some`, `every` and the rest take selections and set the exit code. |
+| [Tables](../reference/praytel.1.md#checks) | `table(selection, columns = [...])` writes one sorted row per selected span. |
+| [Properties](property-tests.md) | A check inside a generated or tabular test. |
+
+## Next
+
+[Test with properties and tables](property-tests.md) runs the same checks over
+inputs that praytel generates or enumerates, or
+[keep a golden of your tests' traces](golden-traces.md).
