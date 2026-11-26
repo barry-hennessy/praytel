@@ -155,11 +155,12 @@ Two front-ends make a plan:
 
 ## The `--execute` flag
 
-The flag `--execute` (short form `-e`) accepts Starlark. You can use the flag
-more than one time. All values — each snippet and each `.star` file — add their
-outputs to one plan: praytel runs the command once and feeds that single run to
-every output, in parallel. They are not separate runs. If two outputs sink to
-the same stream (two to `stdout`, say), their lines interleave in arrival order.
+The flag `--execute` (short form `-e`) accepts one Starlark value: a snippet or
+a `.star` file. A plan can still hold more than one output — give a list of
+outputs, or a script that calls `output(...)` more than once. praytel runs the
+command once and feeds that single run to every output, in parallel; they are
+not separate runs. If two outputs sink to the same stream (two to `stdout`,
+say), their lines interleave in arrival order.
 
 - If the value ends with `.star`, praytel reads the file at that path. If the
   file is not there, praytel shows an error.
@@ -316,3 +317,8 @@ every(span(attrs = {"test.name": "TestDouble", "input": x}),
 We do not give Starlark functions that run on each trace. We add this
 function only if a real case cannot use variables, counts and the other
 query expressions.
+
+We do not merge several `--execute` values into one plan. Give `-e` one time.
+A plan with more than one output uses a list of outputs, or a script with more
+than one `output(...)` call. We can make `-e` repeatable later if a real case
+needs a committed `.star` file and an inline output in the same run.
