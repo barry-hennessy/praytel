@@ -156,7 +156,10 @@ Two front-ends make a plan:
 ## The `--execute` flag
 
 The flag `--execute` (short form `-e`) accepts Starlark. You can use the flag
-more than one time. All values go into one plan.
+more than one time. All values — each snippet and each `.star` file — add their
+outputs to one plan: praytel runs the command once and feeds that single run to
+every output, in parallel. They are not separate runs. If two outputs sink to
+the same stream (two to `stdout`, say), their lines interleave in arrival order.
 
 - If the value ends with `.star`, praytel reads the file at that path. If the
   file is not there, praytel shows an error.

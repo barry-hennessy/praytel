@@ -144,6 +144,12 @@ praytel -e 'snapshot("tree") | final | file("tree.txt") | exit' \
         -e 'stream() | each | stdout' -- go test -count=1 .
 ```
 
+`-e` is repeatable, and every value — each snippet and each `.star` file — adds
+its outputs to the **same** plan. praytel runs the command once and feeds that
+one run's spans and logs to all of the outputs together; they are not separate
+runs. The example above runs `go test` once and produces both the file snapshot
+and the stdout stream from it.
+
 A snippet is an expression (an output, or a list of outputs) or statements
 that call `output(...)`. A `.star` file is statements, and may `load()` other
 `.star` files below the current directory. Scripts run once, before the child
@@ -157,6 +163,12 @@ starts; they cannot read files, the time or random values.
 | Sinks | `stdout`, `stderr`, `file("PATH")`, `pane("NAME")`; add `exit` to let the output decide the exit code as `--snapshot` does |
 
 Away from the TUI, `tree()` and `graph()` print as a snapshot prints them.
+
+More than one output may sink to the same stream. If two outputs both write to
+`stdout` (or both to `stderr`), their lines interleave in arrival order; this is
+allowed, not an error. The per-trace `# trace …` header tells traces apart, not
+which output wrote a line, so send outputs to separate files or panes — or one
+to `stdout` and the other to `stderr` — when you need them kept apart.
 
 A trace is **settled** when every span it has ended and nothing new arrived
 for `--settle-after` (default 500ms). OTLP never says a trace is complete,
