@@ -67,3 +67,29 @@ cycles, spans that never end.
 - Prefer a property that makes two parts of praytel agree, or an algebraic law,
   to a second implementation to compare with: a second evaluator written with
   the same idea of the language proves nothing.
+- A property test is also documentation. Start it with the sentence of the
+  design or the manual that it checks, name it as that sentence would read
+  (`TestPropAFailedChildsExitCodeWins`), and write the body as given, when,
+  then. `internal/proptest/run.go` has the words for the given part:
+  `AnyRun`, `CompleteRun`, `run.InAnotherOrder`, `AnyQuery`,
+  `QueryOneLogDecides`, `AnyStage`, `AnyPlan`.
+
+The documented rules that have a property test:
+
+| Rule | Where it is written | Test |
+|---|---|---|
+| A failed child's exit code wins | PIPELINE.md, Rule 1 | `pipeline.TestPropAFailedChildsExitCodeWins` |
+| No stage removes a control event | PIPELINE.md, Rule 2 | `stage.TestPropNoStageRemovesAControlEvent` |
+| The stream takes only a query one log decides | PIPELINE.md, Rule 4 | `plan.TestPropTheStreamRefusesAStructuralQuery`, `plan.TestPropTheStreamTakesAQueryOneLogDecides` |
+| Both forms of a stage keep the same data | PIPELINE.md, Stages | `stage.TestPropAttrsStageFormsAgree`, `stage.TestPropWhereStageFormsKeepTheSameLogs` |
+| A stage does not change the projection | PIPELINE.md, Stages | `stage.TestPropReadingThroughAStageLeavesTheProjectionAlone` |
+| What `where` selects, the tree shows | PIPELINE.md, Stages | `stage.TestPropWhatWhereSelectsTheTreeShows` |
+| Live, settled and final traces | PIPELINE.md, Trace state | `projection.TestPropATraceSettlesWhenItsSpansEndedAndItIsQuiet`, `projection.TestPropAnEventMakesASettledTraceLiveAgain`, `projection.TestPropADrainedRunIsFinal` |
+| A settled output sends a trace again at a higher revision | PIPELINE.md, Trace state | `pipeline.TestPropASettledOutputSendsEachTraceAtRisingRevisions` |
+| A plan is data: it reads back from its JSON | PIPELINE.md, Plan | `plan.TestPropAPlanReadsBackFromItsJSON` |
+| Builders and query strings make the same query | PIPELINE.md, Selections | `starlark.TestPropBuildersAndQueryStringsMakeTheSameQuery` |
+| A script always gives the same plan | PIPELINE.md, The `--execute` flag | `starlark.TestPropAScriptAlwaysGivesTheSamePlan` |
+| `&`, `\|`, `~`, `>>`, `child_of` | PIPELINE.md, Selections | `query.TestPropAndSelectsNoMoreThanEitherSide`, `query.TestPropOrSelectsExactlyWhatEitherSideSelects`, `query.TestPropNotSelectsEachSpanThatTheQueryDoesNot`, `query.TestPropBelowSelectsFromTheRightSideAndIncludesChildren` |
+| A query prints as text that parses back to it | praytel(1), Queries | `query.TestPropAQueryPrintsAsTextThatParsesBackToIt` |
+| The same run gives the same snapshot bytes | praytel(1), Snapshots | `tui.TestPropASnapshotDoesNotDependOnArrivalOrder` |
+| A snapshot prints only when nothing is missing, else exit 3 | praytel(1), Snapshots | `tui.TestPropASnapshotHasNoProblemsOnlyWhenNothingIsMissing`, `pipeline.TestPropASnapshotRunExitsThreeUnlessNothingIsMissing` |

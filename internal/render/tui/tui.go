@@ -1045,6 +1045,9 @@ func (m Model) state(sp *spanView) (string, lipgloss.Style) {
 	}
 	spinner := []string{"◐", "◓", "◑", "◒"}
 	i := int(m.now.UnixMilli()/150) % len(spinner)
+	if m.plain {
+		i = 0 // the frame is the time of day, which a snapshot must not show
+	}
 	return spinner[i], lipgloss.NewStyle().
 		Foreground(lipgloss.Color("214")).
 		Bold(true)

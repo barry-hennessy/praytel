@@ -114,8 +114,8 @@ praytel --snapshot=tree -- go test -count=1 . | diff -u testdata/trace.golden -
 ```
 
 Praytel prints a snapshot only when the run is provably complete: the drain
-finished, no data was evicted or shed, no span is unclosed, declared but unseen
-or missing its parent, and at least one span arrived. Otherwise stdout stays
+finished, no data was evicted or shed, no span is unclosed, declared but unseen,
+missing its parent or in a parent cycle, and at least one span arrived. Otherwise stdout stays
 empty (see the exit status below).
 
 Attribute values that change between runs (ports, temp paths, ids) make a

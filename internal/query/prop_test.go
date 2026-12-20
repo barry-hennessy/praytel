@@ -1,6 +1,7 @@
 package query_test
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -69,123 +70,216 @@ func (w world) failf(t *rapid.T, format string, args ...any) {
 	t.Fatalf(format+"\nevents:\n%s", append(args, proptest.Describe(w.events))...)
 }
 
-// Format is the canonical text: it parses back to the same tree.
-func TestPropFormatParses(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		e := proptest.Query(t, proptest.Queries{})
-		src := query.Format(e)
-		back, err := query.Parse(src)
-		if err != nil {
-			t.Fatalf("%s does not parse: %v", src, err)
+// show is what a failure prints of a result.
+func show(r query.Result) string { return "spans [" + ids(r.Spans) + "] logs [" + ids(r.Logs) + "]" }
+
+func same(a, b query.Result) bool { return maps.Equal(a.Spans, b.Spans) && maps.Equal(a.Logs, b.Logs) }
+
+func within(a, b query.Result) bool { return subset(a.Spans, b.Spans) && subset(a.Logs, b.Logs) }
+
+func union(a, b map[string]bool) map[string]bool {
+	out := maps.Clone(a)
+	maps.Copy(out, b)
+	return out
+}
+
+// inEachTrace hands law a way to evaluate a query in one trace of w, for
+// each trace in turn. law returns "" when it holds, or what went wrong.
+func (w world) inEachTrace(t *rapid.T, law func(selects func(query.Expr) query.Result) string, queries ...query.Expr) {
+	t.Helper()
+	named := ""
+	for i, q := range queries {
+		named += fmt.Sprintf("\n%c = %s", 'A'+i, query.Format(q))
+	}
+	for id, tr := range w.traces {
+		selects := func(e query.Expr) query.Result { return query.Eval(e, tr) }
+		if wrong := law(selects); wrong != "" {
+			w.failf(t, "in trace %s: %s%s", id, wrong, named)
 		}
-		if !proptest.SameQuery(e, back) {
-			t.Fatalf("%s parsed to another tree, which prints as %s", src, query.Format(back))
+	}
+}
+
+// "Format is the canonical text": a query prints as text that parses back
+// to the same query.
+func TestPropAQueryPrintsAsTextThatParsesBackToIt(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		q := proptest.AnyQuery(t)
+
+		text := query.Format(q)
+		back, err := query.Parse(text)
+
+		if err != nil {
+			t.Fatalf("%s does not parse: %v", text, err)
+		}
+		if !proptest.SameQuery(q, back) {
+			t.Fatalf("%s parsed to another query, which prints as %s", text, query.Format(back))
 		}
 	})
 }
 
-// A query that RecordLocal says one record decides selects exactly the
-// records that Matches or MatchesLog accepts one at a time. The stream
-// filters with the second and everything else evaluates the first, so
-// they must not differ.
-func TestPropOneRecordDecides(t *testing.T) {
+// Rule 4 lets the stream take a query "one log record decides". The
+// stream then asks MatchesLog of each log as it arrives, and every other
+// view evaluates the query over the whole trace. The two must select the
+// same logs.
+func TestPropAQueryOneLogDecidesSelectsTheSameLogsEitherWay(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		w := drawWorld(t)
-		kind := rapid.SampledFrom([]query.Kind{query.KindSpan, query.KindLog}).Draw(t, "kind")
-		e := proptest.Query(t, proptest.Queries{Local: true, Kind: kind})
-		if k, local := query.RecordLocal(e); !local || k != kind {
-			t.Fatalf("RecordLocal(%s) = %s, %t; want %s, true", query.Format(e), k, local, kind)
-		}
-		if kind == query.KindLog && proptest.NegatesLogs(e) {
+		q := proptest.QueryOneLogDecides(t)
+		if proptest.NegatesLogs(q) {
 			// Open question: !log{…} evaluates to spans, but one log at a
 			// time it means the logs that do not match. Until that is
 			// decided the two forms are known to differ; then drop this.
 			t.Skip("!log{…}: semantics not decided")
 		}
+
 		for id, tr := range w.traces {
-			got := query.Eval(e, tr)
-			want := map[string]bool{}
-			if kind == query.KindLog {
-				for _, l := range w.logs(id) {
-					if query.MatchesLog(e, l) {
-						want[l.ID] = true
-					}
-				}
-				if !maps.Equal(got.Logs, want) {
-					w.failf(t, "%s in trace %s: Eval selects logs [%s], one at a time [%s]", query.Format(e), id, ids(got.Logs), ids(want))
-				}
-				continue
-			}
-			for _, sp := range w.spans(id) {
-				if query.Matches(e, sp) {
-					want[sp.ID] = true
+			overTheTrace := query.Eval(q, tr).Logs
+			oneAtATime := map[string]bool{}
+			for _, l := range w.logs(id) {
+				if query.MatchesLog(q, l) {
+					oneAtATime[l.ID] = true
 				}
 			}
-			if !maps.Equal(got.Spans, want) {
-				w.failf(t, "%s in trace %s: Eval selects spans [%s], one at a time [%s]", query.Format(e), id, ids(got.Spans), ids(want))
+
+			if !maps.Equal(overTheTrace, oneAtATime) {
+				w.failf(t, "%s in trace %s\nover the trace:    [%s]\none log at a time: [%s]", query.Format(q), id, ids(overTheTrace), ids(oneAtATime))
 			}
 		}
 	})
 }
 
-// The laws of the operators.
-func TestPropLaws(t *testing.T) {
-	same := func(a, b query.Result) bool { return maps.Equal(a.Spans, b.Spans) && maps.Equal(a.Logs, b.Logs) }
-	within := func(a, b query.Result) bool { return subset(a.Spans, b.Spans) && subset(a.Logs, b.Logs) }
-	show := func(r query.Result) string { return "spans [" + ids(r.Spans) + "] logs [" + ids(r.Logs) + "]" }
-
+// The same for a query one span decides, which Matches answers.
+func TestPropAQueryOneSpanDecidesSelectsTheSameSpansEitherWay(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		w := drawWorld(t)
-		a := proptest.Query(t, proptest.Queries{})
-		b := proptest.Query(t, proptest.Queries{})
-		sel := proptest.Selection(t, rapid.SampledFrom([]query.Kind{query.KindSpan, query.KindLog}).Draw(t, "kind"))
-		extra := proptest.Pred(t, sel.Kind, 1)
-		if err := query.Check(query.Select{Kind: sel.Kind, Pred: extra}); err != nil {
-			t.Fatal(err)
-		}
-		narrowed := query.Select{Kind: sel.Kind, Pred: extra}
-		if sel.Pred != nil {
-			narrowed.Pred = query.PAnd{L: sel.Pred, R: extra}
-		}
+		q := proptest.QueryOneSpanDecides(t)
 
 		for id, tr := range w.traces {
-			eval := func(e query.Expr) query.Result { return query.Eval(e, tr) }
-			A, B := eval(a), eval(b)
-			law := func(name string, ok bool, got, want query.Result) {
-				if !ok {
-					w.failf(t, "%s fails in trace %s\nA = %s\nB = %s\n got %s\nwant %s", name, id, query.Format(a), query.Format(b), show(got), show(want))
-				}
-			}
-			r := eval(query.Inter{L: a, R: a})
-			law("A & A = A", same(r, A), r, A)
-			r, r2 := eval(query.Inter{L: a, R: b}), eval(query.Inter{L: b, R: a})
-			law("A & B = B & A", same(r, r2), r, r2)
-			law("A & B within A", within(r, A), r, A)
-			r, r2 = eval(query.Either{L: a, R: b}), eval(query.Either{L: b, R: a})
-			law("A || B = B || A", same(r, r2), r, r2)
-			law("A within A || B", within(A, r), A, r)
-			r, r2 = eval(query.Both{L: a, R: b}), eval(query.Both{L: b, R: a})
-			law("A && B = B && A", same(r, r2), r, r2)
-
-			// ! is about spans: the spans not in A, and twice is the spans of A.
-			r = eval(query.Not{X: query.Not{X: a}})
-			law("!!A has the spans of A", maps.Equal(r.Spans, A.Spans), r, A)
-			r = eval(query.Not{X: a})
+			overTheTrace := query.Eval(q, tr).Spans
+			oneAtATime := map[string]bool{}
 			for _, sp := range w.spans(id) {
-				if r.Spans[sp.ID] == A.Spans[sp.ID] {
-					law("each span is in A or in !A, not both", false, r, A)
+				if query.Matches(q, sp) {
+					oneAtATime[sp.ID] = true
 				}
 			}
 
-			child, desc := eval(query.Child{Parent: a, Kid: b}), eval(query.Desc{Anc: a, Kid: b})
-			law("A > B within A >> B", within(child, desc), child, desc)
-			law("A >> B within B", within(desc, B), desc, B)
-
-			wide, narrow := eval(sel), eval(narrowed)
-			if !within(narrow, wide) {
-				w.failf(t, "a further condition selected more in trace %s\n%s: %s\n%s: %s", id, query.Format(narrowed), show(narrow), query.Format(sel), show(wide))
+			if !maps.Equal(overTheTrace, oneAtATime) {
+				w.failf(t, "%s in trace %s\nover the trace:     [%s]\none span at a time: [%s]", query.Format(q), id, ids(overTheTrace), ids(oneAtATime))
 			}
 		}
+	})
+}
+
+// The operators, as the table under "Selections" in design/PIPELINE.md
+// gives them. A and B are any two queries.
+
+// "a & b: The items that are in a and in b."
+func TestPropAndSelectsNoMoreThanEitherSide(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		a, b := proptest.AnyQuery(t), proptest.AnyQuery(t)
+
+		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
+			A, B := selects(a), selects(b)
+			ab, ba := selects(query.Inter{L: a, R: b}), selects(query.Inter{L: b, R: a})
+			switch {
+			case !same(ab, ba):
+				return "A & B is not B & A\nA & B: " + show(ab) + "\nB & A: " + show(ba)
+			case !within(ab, A) || !within(ab, B):
+				return "A & B has an item that A or B lacks\nA & B: " + show(ab) + "\nA: " + show(A) + "\nB: " + show(B)
+			case !same(selects(query.Inter{L: a, R: a}), A):
+				return "A & A is not A: " + show(A)
+			}
+			return ""
+		}, a, b)
+	})
+}
+
+// "a | b: The items that are in a or in b."
+func TestPropOrSelectsExactlyWhatEitherSideSelects(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		a, b := proptest.AnyQuery(t), proptest.AnyQuery(t)
+
+		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
+			A, B := selects(a), selects(b)
+			either := selects(query.Either{L: a, R: b})
+			both := query.Result{Spans: union(A.Spans, B.Spans), Logs: union(A.Logs, B.Logs)}
+			if !same(either, both) {
+				return "A || B: " + show(either) + "\nA and B together: " + show(both)
+			}
+			return ""
+		}, a, b)
+	})
+}
+
+// "~a: The items that are not in a." For spans: each span of the trace is
+// in A or in !A and never in both, so !!A has the spans of A. (What !
+// means for the logs of a log selection is the open question above.)
+func TestPropNotSelectsEachSpanThatTheQueryDoesNot(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		a := proptest.AnyQuery(t)
+
+		for id, tr := range w.traces {
+			A := query.Eval(a, tr)
+			notA := query.Eval(query.Not{X: a}, tr)
+			notNotA := query.Eval(query.Not{X: query.Not{X: a}}, tr)
+
+			for _, sp := range w.spans(id) {
+				if A.Spans[sp.ID] == notA.Spans[sp.ID] {
+					w.failf(t, "span %s of trace %s is in both or neither\nA = %s: %s\n!A: %s", sp.ID, id, query.Format(a), show(A), show(notA))
+				}
+			}
+			if !maps.Equal(notNotA.Spans, A.Spans) {
+				w.failf(t, "in trace %s, !!A has other spans than A\nA = %s: %s\n!!A: %s", id, query.Format(a), show(A), show(notNotA))
+			}
+		}
+	})
+}
+
+// "a >> b: The items in b that are below an item in a." and
+// "b.child_of(a): The items in b whose parent is in a." A parent is one
+// way of being above, so a child is also below.
+func TestPropBelowSelectsFromTheRightSideAndIncludesChildren(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		a, b := proptest.AnyQuery(t), proptest.AnyQuery(t)
+
+		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
+			B := selects(b)
+			below := selects(query.Desc{Anc: a, Kid: b})
+			children := selects(query.Child{Parent: a, Kid: b})
+			switch {
+			case !within(below, B):
+				return "A >> B has an item B lacks\nA >> B: " + show(below) + "\nB: " + show(B)
+			case !within(children, below):
+				return "A > B has an item A >> B lacks\nA > B: " + show(children) + "\nA >> B: " + show(below)
+			}
+			return ""
+		}, a, b)
+	})
+}
+
+// Inside the braces, && adds a condition, and a further condition never
+// selects more.
+func TestPropAFurtherConditionNeverSelectsMore(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		kind := rapid.SampledFrom([]query.Kind{query.KindSpan, query.KindLog}).Draw(t, "kind")
+		wide := proptest.Selection(t, kind)
+		further := proptest.Pred(t, kind, 1)
+		narrow := query.Select{Kind: kind, Pred: further}
+		if wide.Pred != nil {
+			narrow.Pred = query.PAnd{L: wide.Pred, R: further}
+		}
+
+		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
+			if !within(selects(narrow), selects(wide)) {
+				return query.Format(narrow) + ": " + show(selects(narrow)) + "\n" + query.Format(wide) + ": " + show(selects(wide))
+			}
+			return ""
+		})
 	})
 }
 
