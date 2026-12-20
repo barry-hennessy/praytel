@@ -350,7 +350,7 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 				s.unknownParent = s.unknownParent || ev.ParentSpanID == proptest.UnknownParent
 			}
 		}
-		for _, op := range []string{" && ", " || ", " & ", "!", " > ", " >> ", "log{", "=~", "*=", "exists("} {
+		for _, op := range []string{" && ", " || ", " & ", "!", " > ", " >> ", " ~> ", "count(", "duration", "log{", "=~", "*=", "exists("} {
 			s.ops[op] = strings.Contains(query.Format(e), op)
 		}
 		return s
@@ -378,7 +378,8 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 		"selected something": n * 30 / 100, "selected logs": n * 8 / 100, "has logs": n * 80 / 100,
 		"stand-in span": n * 30 / 100, "log on a missing span": n * 10 / 100, "unknown parent": n * 10 / 100,
 		" && ": n / 20, " || ": n / 20, " & ": n / 20, "!": n / 20, " > ": n / 20, " >> ": n / 20,
-		"log{": n / 5, "=~": n / 20, "*=": n / 20, "exists(": n / 20,
+		" ~> ": n / 40, "count(": n / 40, "duration": n / 20,
+		"log{": n / 5, "=~": n / 40, "*=": n / 40, "exists(": n / 20,
 	}
 	for name, min := range atLeast {
 		if count[name] < min {
@@ -386,4 +387,114 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 		}
 	}
 	t.Logf("of %d cases: %v", n, count)
+}
+
+// A query that CheckVars accepts never compares with a variable that
+// nothing has bound. Such a comparison holds for any value, so reaching it
+// means a variable that selects everything got past validation.
+func TestPropAcceptedVariablesAreBound(t *testing.T) {
+	var unbound []string
+	defer query.SetUnboundHook(func(name string) { unbound = append(unbound, name) })()
+
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		e := proptest.Query(t, proptest.Queries{Vars: true})
+		if query.CheckVars(e) != nil {
+			return // rejected: nothing to hold it to
+		}
+		for id, tr := range w.traces {
+			unbound = nil
+			query.Eval(e, tr)
+			if len(unbound) > 0 {
+				w.failf(t, "%s passes CheckVars, but in trace %s it compared with unbound %v", query.Format(e), id, unbound)
+			}
+		}
+	})
+}
+
+// A variable stands for the value each left-side span has: the query
+// selects what it would with the variable written out as each of those
+// values in turn.
+func TestPropVariableIsItsValue(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		b := proptest.Bound(t)
+		if err := query.Check(b.Expr); err != nil {
+			t.Fatal(err)
+		}
+		if err := query.CheckVars(b.Expr); err != nil {
+			t.Fatalf("%s: %v", query.Format(b.Expr), err)
+		}
+		for id, tr := range w.traces {
+			got := query.Eval(b.Expr, tr)
+
+			want := query.Result{Spans: map[string]bool{}, Logs: map[string]bool{}}
+			seen := map[string]bool{}
+			var written []string
+			for _, sp := range w.spans(id) {
+				v, ok := attrOf(sp.Attributes, b.Field.Name)
+				if key := v.Kind().String() + ":" + v.String(); !ok || seen[key] {
+					continue
+				} else {
+					seen[key] = true
+				}
+				one := proptest.Relate(b.Rel, proptest.WithValue(b.Anchor, b.Var, v), proptest.WithValue(b.Kid, b.Var, v))
+				written = append(written, query.Format(one))
+				r := query.Eval(one, tr)
+				maps.Copy(want.Spans, r.Spans)
+				maps.Copy(want.Logs, r.Logs)
+			}
+			if !maps.Equal(got.Spans, want.Spans) || !maps.Equal(got.Logs, want.Logs) {
+				w.failf(t, "%s in trace %s selects spans [%s] logs [%s]\nwritten out it selects spans [%s] logs [%s]:\n  %s",
+					query.Format(b.Expr), id, ids(got.Spans), ids(got.Logs), ids(want.Spans), ids(want.Logs), strings.Join(written, "\n  "))
+			}
+		}
+	})
+}
+
+func attrOf(attrs []domain.Attr, key string) (domain.Value, bool) {
+	for _, a := range attrs {
+		if a.Key == key {
+			return a.Value, true
+		}
+	}
+	return domain.Value{}, false
+}
+
+// The share of queries with variables that CheckVars accepts and rejects:
+// both must turn up for TestPropAcceptedVariablesAreBound to mean anything.
+func TestPropVariableGeneratorIsNotVacuous(t *testing.T) {
+	gen := rapid.Custom(func(t *rapid.T) query.Expr { return proptest.Query(t, proptest.Queries{Vars: true}) })
+	const n = 400
+	var with, accepted, rejected int
+	for i := range n {
+		e := gen.Example(i)
+		if len(query.Vars(e)) == 0 {
+			continue
+		}
+		with++
+		if query.CheckVars(e) == nil {
+			accepted++
+		} else {
+			rejected++
+		}
+	}
+	if with < n/4 || accepted < n/10 || rejected < n/20 {
+		t.Errorf("of %d queries, %d have variables: %d accepted, %d rejected", n, with, accepted, rejected)
+	}
+	t.Logf("of %d queries, %d have variables: %d accepted, %d rejected", n, with, accepted, rejected)
+}
+
+// A selection that reads the trace's duration is not one a single record
+// decides: the stream, which has only the record, must not take it.
+func TestTraceDurationNeedsTheTrace(t *testing.T) {
+	for _, src := range []string{`span{ trace:duration > 1s }`, `log{ log:body *= "x" && trace:duration > 1s }`, `!log{ trace:duration < 1s }`} {
+		e, err := query.Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, local := query.RecordLocal(e); local {
+			t.Fatalf("RecordLocal(%s) is true", src)
+		}
+	}
 }

@@ -369,6 +369,11 @@ func matchesRecord(e Expr, k Kind, pred func(Pred) bool) bool {
 	return false
 }
 
+// unboundHook, if set, is told of each comparison with a variable that
+// nothing has bound, which then holds for any value. CheckVars rejects the
+// queries that would get there; a test sets the hook to prove it.
+var unboundHook func(name string)
+
 func matchEnv(p Pred, get func(Field) (domain.Value, bool), env Env) bool {
 	switch p := p.(type) {
 	case *Cmp:
@@ -379,6 +384,9 @@ func matchEnv(p Pred, get func(Field) (domain.Value, bool), env Env) bool {
 		if p.Value.Kind == Arith {
 			if p.Value.E.Var != "" && p.Op == Eq {
 				if _, bound := env[p.Value.E.Var]; !bound {
+					if unboundHook != nil {
+						unboundHook(p.Value.E.Var)
+					}
 					return true // binds; see bind
 				}
 			}

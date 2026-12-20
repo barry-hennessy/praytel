@@ -180,11 +180,12 @@ func checkCmp(c *Cmp, k Kind) error {
 // RecordLocal reports whether one record decides the query on its own: a
 // selector, or &, || and ! of selectors of the same kind. Such a query can
 // filter events as they arrive. Any other query needs the trace: its
-// structure (> and >>) or more than one record (&&).
+// structure (> and >>), more than one record (&&), or the trace's duration,
+// which no single record knows.
 func RecordLocal(e Expr) (Kind, bool) {
 	switch e := e.(type) {
 	case Select:
-		return e.Kind, true
+		return e.Kind, !needsTrace(e.Pred)
 	case Inter:
 		return sameKind(e.L, e.R)
 	case Either:
@@ -193,6 +194,24 @@ func RecordLocal(e Expr) (Kind, bool) {
 		return RecordLocal(e.X)
 	}
 	return 0, false
+}
+
+// needsTrace reports whether p reads trace:duration.
+func needsTrace(p Pred) bool {
+	duration := func(f Field) bool { return f.Scope == "trace" && f.Intrinsic && f.Name == "duration" }
+	switch p := p.(type) {
+	case *Cmp:
+		return duration(p.Field)
+	case Exists:
+		return duration(p.Field)
+	case PNot:
+		return needsTrace(p.P)
+	case PAnd:
+		return needsTrace(p.L) || needsTrace(p.R)
+	case POr:
+		return needsTrace(p.L) || needsTrace(p.R)
+	}
+	return false
 }
 
 func sameKind(a, b Expr) (Kind, bool) {
