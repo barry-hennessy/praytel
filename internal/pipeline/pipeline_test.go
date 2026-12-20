@@ -150,6 +150,42 @@ func TestExitSink(t *testing.T) {
 		}
 	})
 
+	t.Run("a run cut short still writes an output without an exit sink", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		plain := plan.Plan{Outputs: []plan.Output{snapshotOutput(plan.Sink{Kind: plan.SinkStdout})}}
+		r := drive(t, plain, run(), 0, ctx)
+		if r.code != 0 || !strings.Contains(r.stdout, "db.query") {
+			t.Fatalf("%+v", r)
+		}
+	})
+
+	t.Run("an output it holds back leaves its file as it was", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "run.golden")
+		if err := os.WriteFile(path, []byte("the last good run\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		toFile := plan.Plan{Outputs: []plan.Output{snapshotOutput(plan.Sink{Kind: plan.SinkFile, Path: path, Exit: true})}}
+		for name, code := range map[string]int{"the child failed": 7, "the output is incomplete": 0} {
+			evs := run()
+			if code == 0 {
+				evs = evs[:len(evs)-1]
+			}
+			if r := drive(t, toFile, evs, code, context.Background()); r.code == 0 {
+				t.Fatalf("%s: %+v", name, r)
+			}
+			if b, _ := os.ReadFile(path); string(b) != "the last good run\n" {
+				t.Fatalf("%s: the file is now %q", name, b)
+			}
+		}
+		if r := drive(t, toFile, run(), 0, context.Background()); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if b, _ := os.ReadFile(path); !strings.HasPrefix(string(b), "# praytel-snapshot v1\n") {
+			t.Fatalf("a complete output was not written: %q", b)
+		}
+	})
+
 	t.Run("an output without an exit sink does not change the code", func(t *testing.T) {
 		r := drive(t, plan.Plan{Outputs: []plan.Output{streamOutput()}}, nil, 0, context.Background())
 		if r.code != 0 {

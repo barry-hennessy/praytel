@@ -34,6 +34,8 @@ type output struct {
 	view    view.View
 	trigger plan.Trigger
 	sink    Sink
+	// exit is true for an output whose sink decides the exit code.
+	exit bool
 }
 
 // Driver runs the outputs of a plan.
@@ -100,12 +102,14 @@ func (d *Driver) compile(o plan.Output, deps Deps) (*output, error) {
 		view:    v,
 		trigger: o.Emit,
 		sink:    sink,
+		exit:    o.Sink.Exit,
 	}, nil
 }
 
 // Run reads events until the channel closes, then fires the "final"
-// triggers. If ctx ends first, views that care are told the run was cut
-// short, and Run keeps reading so the producer never blocks.
+// triggers. If ctx ends first, the views of outputs with an exit sink are
+// told the run was cut short, and Run keeps reading so the producer never
+// blocks.
 func (d *Driver) Run(ctx context.Context) error {
 	_, log, span := d.lt.Name("pipeline.Driver.Run").Start(ctx)
 	defer span.End()
@@ -121,8 +125,10 @@ func (d *Driver) Run(ctx context.Context) error {
 			d.apply(ev, log.Error)
 		case <-done:
 			done = nil
+			// Only an output that decides the exit code must not pass off a
+			// run that was cut short as whole. The others write what arrived.
 			for _, o := range d.outputs {
-				if i, ok := o.view.(view.Interrupter); ok {
+				if i, ok := o.view.(view.Interrupter); ok && o.exit {
 					i.Interrupt()
 				}
 			}

@@ -40,6 +40,31 @@ func (s writerSink) Close(int) int {
 	return 0
 }
 
+// lazyFile is a file that is created by its first write. An exit sink
+// writes to one, so that an output it holds back leaves the file as it was.
+type lazyFile struct {
+	path string
+	f    *os.File
+}
+
+func (l *lazyFile) Write(p []byte) (int, error) {
+	if l.f == nil {
+		f, err := os.Create(l.path)
+		if err != nil {
+			return 0, err
+		}
+		l.f = f
+	}
+	return l.f.Write(p)
+}
+
+func (l *lazyFile) Close() error {
+	if l.f == nil {
+		return nil
+	}
+	return l.f.Close()
+}
+
 // exitSink holds its output until the child's exit code is known, then
 // writes it only if the view reports it complete:
 //
@@ -74,7 +99,10 @@ func (s *exitSink) Close(childCode int) int {
 		s.problems()
 		return plan.IncompleteExit
 	}
-	_ = s.inner.Write(s.held)
+	if err := s.inner.Write(s.held); err != nil {
+		_, _ = fmt.Fprintf(s.stderr, "praytel: %s: %v\n", s.name, err)
+		return 1
+	}
 	return 0
 }
 
@@ -92,6 +120,11 @@ func buildSink(o plan.Output, v view.View, deps Deps) (Sink, error) {
 	case plan.SinkStderr:
 		inner = writerSink{w: deps.Stderr}
 	case plan.SinkFile:
+		if o.Sink.Exit {
+			f := &lazyFile{path: o.Sink.Path}
+			inner = writerSink{w: f, closer: f}
+			break
+		}
 		f, err := os.Create(o.Sink.Path)
 		if err != nil {
 			return nil, fmt.Errorf("sink file: %w", err)
