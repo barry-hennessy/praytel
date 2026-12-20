@@ -252,6 +252,9 @@ func (m Model) structuredQuery() (e query.Expr, err error, ok bool) {
 		return nil, nil, false
 	}
 	e, err = query.Parse(text)
+	if err == nil {
+		err = query.CheckVars(e)
+	}
 	return e, err, true
 }
 

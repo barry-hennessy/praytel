@@ -363,8 +363,8 @@ func (d *Driver) sendTrace(o *output, id string, logErr func(string, ...any)) {
 	r := projection.OneTrace(o.reader, id)
 	rev := d.forest.Revision(id)
 	o.emitted[id] = rev
-	if nothingOf(r) {
-		// The output's stages keep nothing of this trace: it has no block
+	if s, ok := o.view.(view.Selector); nothingOf(r) || (ok && !s.Selects(r)) {
+		// The output's stages or view keep nothing of this trace: it has no block
 		// and no file until a later revision shows something.
 		return
 	}

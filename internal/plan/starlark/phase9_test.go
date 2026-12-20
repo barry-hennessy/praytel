@@ -12,12 +12,12 @@ import (
 
 func TestExpressionBuilders(t *testing.T) {
 	cases := map[string]string{
-		`span(duration = longer_than("200ms"))`:                                           `span{ span:duration > 200ms }`,
-		`span(duration = shorter_than("1s"))`:                                             `span{ span:duration < 1s }`,
-		`span(name = "b").after(span(name = "a"))`:                                        `span{ span:name = "a" } ~> span{ span:name = "b" }`,
-		`span(attrs = {"input": var("x")}) >> span(attrs = {"output": var("x") * 2 + 1})`: `span{ span.input = $x } >> span{ span.output = $x * 2 + 1 }`,
-		`span(attrs = {"o": 2 * (var("x") - var("y"))})`:                                  `span{ span.o = 2 * ($x - $y) }`,
-		`span(attrs = {"o": -var("x")})`:                                                  `span{ span.o = 0 - $x }`,
+		`span(duration = longer_than("200ms"))`:                                                          `span{ span:duration > 200ms }`,
+		`span(duration = shorter_than("1s"))`:                                                            `span{ span:duration < 1s }`,
+		`span(name = "b").after(span(name = "a"))`:                                                       `span{ span:name = "a" } ~> span{ span:name = "b" }`,
+		`span(attrs = {"input": var("x")}) >> span(attrs = {"output": var("x") * 2 + 1})`:                `span{ span.input = $x } >> span{ span.output = $x * 2 + 1 }`,
+		`span(attrs = {"a": var("x"), "b": var("y")}) >> span(attrs = {"o": 2 * (var("x") - var("y"))})`: `span{ span.a = $x && span.b = $y } >> span{ span.o = 2 * ($x - $y) }`,
+		`span(attrs = {"i": var("x")}) >> span(attrs = {"o": -var("x")})`:                                `span{ span.i = $x } >> span{ span.o = 0 - $x }`,
 	}
 	for builder, str := range cases {
 		got, err := whereQuery(t, builder)
@@ -36,6 +36,7 @@ func TestExpressionBuilders(t *testing.T) {
 
 func TestExpressionBuilderErrors(t *testing.T) {
 	cases := map[string]string{
+		`span(attrs = {"o": var("x") * 2})`:    "nothing binds $x",
 		`span(duration = longer_than("soon"))`: "longer_than",
 		`span(attrs = {"o": var("x") * "a"})`:  "needs a number or a variable",
 		`span(attrs = {"o": var("bad name")})`: "a name is letters",

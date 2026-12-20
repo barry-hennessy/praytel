@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 )
@@ -211,6 +212,80 @@ func checkExpression(e *Expression) error {
 		return errors.New("division by zero")
 	}
 	return errors.Join(checkExpression(e.L), checkExpression(e.R))
+}
+
+// CheckVars reports the variables of e that nothing binds. A variable is
+// bound by field = $x in a span selection that stands alone on the left of
+// >, >> or ~>, for the selection on the right. Anywhere else a comparison
+// with an unbound $x would hold for any value, so a misspelt variable, or
+// one meant to be bound by a left side that is more than one selection,
+// would quietly select everything.
+func CheckVars(e Expr) error { return unboundErr(unbound(e, nil)) }
+
+// CheckVarsBelow is CheckVars for e as it is evaluated with the variables
+// that anchor binds (see BindSpan): anchor on the left of >>, e on the right.
+func CheckVarsBelow(anchor, e Expr) error { return unboundErr(unboundRel(anchor, e, nil)) }
+
+func unboundErr(vars []string) error {
+	var errs []error
+	seen := map[string]bool{}
+	for _, v := range vars {
+		if !seen[v] {
+			seen[v] = true
+			errs = append(errs, fmt.Errorf("nothing binds $%s: a variable is bound by field = $%s in a single span selection on the left of >, >> or ~> (or in the first argument of every), and used on the right", v, v))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// unbound lists the variables e meets that are not in bound.
+func unbound(e Expr, bound map[string]bool) []string {
+	switch e := e.(type) {
+	case Select:
+		var out []string
+		for _, v := range Vars(e) {
+			if !bound[v] {
+				out = append(out, v)
+			}
+		}
+		return out
+	case Both:
+		return append(unbound(e.L, bound), unbound(e.R, bound)...)
+	case Either:
+		return append(unbound(e.L, bound), unbound(e.R, bound)...)
+	case Inter:
+		return append(unbound(e.L, bound), unbound(e.R, bound)...)
+	case Not:
+		return unbound(e.X, bound)
+	case Count:
+		return unbound(e.X, bound)
+	case Child:
+		return unboundRel(e.Parent, e.Kid, bound)
+	case Desc:
+		return unboundRel(e.Anc, e.Kid, bound)
+	case After:
+		return unboundRel(e.Prev, e.Next, bound)
+	}
+	return nil
+}
+
+// unboundRel is unbound for anchor and kid on the two sides of a relation.
+// It follows Trace.related: only an anchor that is one span selection binds,
+// and only the variables that kid uses.
+func unboundRel(anchor, kid Expr, bound map[string]bool) []string {
+	if sel, ok := anchor.(Select); ok && sel.Kind == KindSpan {
+		inner := maps.Clone(bound)
+		if inner == nil {
+			inner = map[string]bool{}
+		}
+		for _, v := range Vars(kid) {
+			if binds(sel.Pred, v) {
+				inner[v] = true
+			}
+		}
+		bound = inner
+	}
+	return append(unbound(anchor, bound), unbound(kid, bound)...)
 }
 
 // Vars are the variables an expression uses, in the order they appear.

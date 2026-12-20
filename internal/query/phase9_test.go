@@ -127,6 +127,60 @@ func TestEvalExpressions(t *testing.T) {
 	}
 }
 
+func TestCheckVars(t *testing.T) {
+	bound := []string{
+		`span{ input = $x } >> span{ output = $x * 2 }`,
+		`span{ input = $x } > span{ output = $x }`,
+		`span{ input = $x } ~> span{ output = $x }`,
+		`span{ a = $x && b = $y } >> span{ c = $x + $y }`,
+		`span{ a = $x } >> (span{ b = $y } > span{ c = $x + $y })`,
+		`span{ a = $x || b = $x } >> span{ c = $x }`,
+		`count(span{ a = $x } >> span{ b = $x }) >= 1`,
+	}
+	for _, src := range bound {
+		e, err := query.Parse(src)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		if err := query.CheckVars(e); err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+	}
+	unbound := map[string]string{
+		// Alone, a variable would match any value.
+		`span{ output = $x }`: "$x",
+		// A misspelt variable.
+		`span{ input = $x } >> span{ output = $y }`: "$y",
+		// A left side of more than one selection binds nothing.
+		`(span{ input = $x } & span{ span:name = "t" }) >> span{ output = $x }`: "$x",
+		// Only one side of || binds.
+		`span{ a = $x || b = 1 } >> span{ c = $x }`: "$x",
+		// A log selection binds nothing.
+		`log{ a = $x } >> span{ c = $x }`: "$x",
+		// Bound, but nothing uses it.
+		`span{ a = $x && b = $z } >> span{ c = $x }`: "$z",
+	}
+	for src, v := range unbound {
+		e, err := query.Parse(src)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		if err := query.CheckVars(e); err == nil || !strings.Contains(err.Error(), "nothing binds "+v) {
+			t.Fatalf("%s: error %v, want nothing binds %s", src, err, v)
+		}
+	}
+
+	anchor, _ := query.Parse(`span{ input = $x }`)
+	has, _ := query.Parse(`span{ output = $x * 2 }`)
+	typo, _ := query.Parse(`span{ output = $y }`)
+	if err := query.CheckVarsBelow(anchor, has); err != nil {
+		t.Fatal(err)
+	}
+	if err := query.CheckVarsBelow(anchor, typo); err == nil {
+		t.Fatal("a variable the anchor does not bind passed")
+	}
+}
+
 func TestBindSpan(t *testing.T) {
 	tr := tests()["ok2"]
 	e, _ := query.Parse(`span{ test.name = "TestDouble" && input = $x }`)

@@ -302,6 +302,9 @@ for x in [0, 1, 2, 7, -3]:
 
 If the inputs are not known before the run, use a variable. A variable binds
 to a value in the anchor. The check then uses that value below the anchor.
+Only `field = $x` in an anchor that is one span selection binds a variable.
+Plan validation rejects a variable that nothing binds, because a comparison
+with such a variable is true for every value.
 Variable binding is a later function.
 
 ```python

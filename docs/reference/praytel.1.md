@@ -228,7 +228,9 @@ in A), `A >> B` (B below A) and `A ~> B` (B with an earlier sibling in A).
 `span:duration` and `trace:duration` compare with durations: `200ms`,
 `1.5s`, `1h30m`. A variable `$x` binds to the value it first meets on the
 left of `>`, `>>` or `~>`, once per span there, and the right side can use
-it in arithmetic (`+ - * /`):
+it in arithmetic (`+ - * /`). Only `field = $x` in a single `span{…}` on the
+left binds, and the right side must use what it binds; any other variable
+is an error (`nothing binds $x`), since it would match every value:
 
 ```text
 span{ test.name = "TestDouble" && input = $x } >> span{ output = $x * 2 }

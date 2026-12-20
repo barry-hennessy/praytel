@@ -22,7 +22,10 @@ type View struct {
 	ndjson  bool
 }
 
-var _ view.View = (*View)(nil)
+var (
+	_ view.View     = (*View)(nil)
+	_ view.Selector = (*View)(nil)
+)
 
 // New compiles a table over the spans sel selects. With ndjson the rows
 // are JSON objects; otherwise tab-separated values under a header line.
@@ -44,6 +47,17 @@ func New(sel string, columns []string, ndjson bool) (*View, error) {
 
 // Observe does nothing: a table reads the projection.
 func (v *View) Observe(domain.Event, projection.Reader) {}
+
+// Selects reports whether the table of r has a row. The driver asks before
+// it sends one trace, so that a trace with no row gets no table.
+func (v *View) Selects(r projection.Reader) bool {
+	for _, t := range query.TracesOf(r) {
+		if len(query.Eval(v.sel, t).Spans) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // Render makes the table of what r holds.
 func (v *View) Render(r projection.Reader, _ view.Viewport) []string {
