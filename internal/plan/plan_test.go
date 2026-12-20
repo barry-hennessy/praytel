@@ -55,6 +55,14 @@ func TestValidate(t *testing.T) {
 	if err := (plan.Plan{}).Validate(); err == nil {
 		t.Fatal("an empty plan is valid")
 	}
+
+	a, b := stream(), stream()
+	a.Sink = plan.Sink{Kind: plan.SinkFile, Path: "out/run.txt"}
+	b.Sink = plan.Sink{Kind: plan.SinkFile, Path: "./out/run.txt"}
+	err := plan.Plan{Outputs: []plan.Output{a, b}}.Validate()
+	if err == nil || !strings.Contains(err.Error(), "output 2: output 1 already writes the file") {
+		t.Fatalf("two outputs on one file: %v", err)
+	}
 }
 
 // Explain is JSON that reads back to the same plan.

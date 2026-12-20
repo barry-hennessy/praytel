@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/barry-hennessy/praytel/internal/attrspec"
 )
@@ -109,10 +110,21 @@ func (p Plan) Validate() error {
 	if len(p.Outputs) == 0 {
 		errs = append(errs, errors.New("plan has no outputs"))
 	}
+	files := map[string]int{}
 	for i, o := range p.Outputs {
 		if err := o.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("output %d: %w", i+1, err))
 		}
+		if o.Sink.Kind != SinkFile || o.Sink.Path == "" {
+			continue
+		}
+		// Two outputs on one file would each overwrite the other.
+		path := filepath.Clean(o.Sink.Path)
+		if first, ok := files[path]; ok {
+			errs = append(errs, fmt.Errorf("output %d: output %d already writes the file %s", i+1, first, o.Sink.Path))
+			continue
+		}
+		files[path] = i + 1
 	}
 	return errors.Join(errs...)
 }
