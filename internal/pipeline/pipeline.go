@@ -115,23 +115,31 @@ func (d *Driver) Run(ctx context.Context) error {
 	defer span.End()
 
 	done := ctx.Done()
+	// Only an output that decides the exit code must not pass off a run
+	// that was cut short as whole. The others write what arrived.
+	interrupt := func() {
+		done = nil
+		for _, o := range d.outputs {
+			if i, ok := o.view.(view.Interrupter); ok && o.exit {
+				i.Interrupt()
+			}
+		}
+	}
 	for {
 		select {
 		case ev, ok := <-d.events:
 			if !ok {
+				// Both can be ready at once, and select takes either: a
+				// run that was cut short is so even if its events ended.
+				if done != nil && ctx.Err() != nil {
+					interrupt()
+				}
 				d.fire(plan.Final, log.Error)
 				return nil
 			}
 			d.apply(ev, log.Error)
 		case <-done:
-			done = nil
-			// Only an output that decides the exit code must not pass off a
-			// run that was cut short as whole. The others write what arrived.
-			for _, o := range d.outputs {
-				if i, ok := o.view.(view.Interrupter); ok && o.exit {
-					i.Interrupt()
-				}
-			}
+			interrupt()
 		}
 	}
 }
