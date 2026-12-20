@@ -77,6 +77,7 @@ func (r *whereReader) refresh() {
 	r.spans = map[domain.SpanKey]bool{}
 	r.logs = map[string]bool{}
 	r.traces = map[string]bool{}
+	holders := map[domain.SpanKey]bool{}
 	for id, t := range query.TracesOf(r.Reader) {
 		res := query.Eval(r.w.e, t)
 		for spanID := range t.Path(res) {
@@ -85,12 +86,28 @@ func (r *whereReader) refresh() {
 		}
 		for logID := range res.Logs {
 			r.logs[logID] = true
+			// A selected log that sits on no real span -- a line the
+			// program printed outside any span, or one that names a span
+			// praytel never saw -- is shown under the span that stands in
+			// for one. Keep that span, or the log has nowhere to show.
+			l := r.Reader.Log(logID)
+			if l == nil {
+				continue
+			}
+			key := domain.SpanKey{TraceID: l.TraceID, SpanID: l.SpanID}
+			if sp := r.Reader.Span(l.TraceID, l.SpanID); sp != nil && (sp.Synthetic || sp.Declared) && !r.spans[key] {
+				r.spans[key] = true
+				r.traces[l.TraceID] = true
+				holders[key] = true
+			}
 		}
 	}
 	if !r.w.logLocal {
-		// The logs of the spans on show.
+		// The logs of the spans on show. A stand-in span is on show for
+		// its selected logs only.
 		for l := range r.Reader.Logs() {
-			if r.spans[domain.SpanKey{TraceID: l.TraceID, SpanID: l.SpanID}] {
+			key := domain.SpanKey{TraceID: l.TraceID, SpanID: l.SpanID}
+			if r.spans[key] && !holders[key] {
 				r.logs[l.ID] = true
 			}
 		}

@@ -86,6 +86,45 @@ func TestWhereLensIsThePathView(t *testing.T) {
 	}
 }
 
+// TestWhereLensKeepsLogsOffSpans checks that a selected log which sits on
+// no real span stays on show, under the span that stands in for one: a
+// line printed outside any span, and a log naming a span that never came.
+func TestWhereLensKeepsLogsOffSpans(t *testing.T) {
+	f := projection.New()
+	for _, ev := range append(slices.Clone(shop),
+		// The correlator puts lines printed outside any span on a span of
+		// its own making.
+		domain.SpanUpserted{TraceID: "run", SpanID: "proc", Name: "process", Synthetic: true},
+		domain.LogReceived{ID: "loose", TraceID: "run", SpanID: "proc", Body: "panic: boom", Source: domain.SourceStderr},
+		domain.LogReceived{ID: "quiet", TraceID: "run", SpanID: "proc", Body: "starting", Source: domain.SourceStdout},
+		domain.LogReceived{ID: "named", Body: "lost span", Source: domain.SourceStderr,
+			DeclaredTraceID: "gone", DeclaredSpanID: "s1"},
+	) {
+		f.Apply(ev)
+	}
+	shown := func(q string) []string {
+		r := where(t, q).Lens(f)
+		var out []string
+		// As a view reads: each span on show, then the logs on it.
+		for sp := range r.Spans() {
+			for _, id := range sp.Logs {
+				if r.Log(id) != nil {
+					out = append(out, id)
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got, want := shown(`log{ log:source = stderr }`), []string{"l1", "loose", "named"}; !slices.Equal(got, want) {
+		t.Fatalf("log query: shown %v, want %v", got, want)
+	}
+	// A span query shows nothing that is not on its path.
+	if got, want := shown(`span{ span:name = "pay" }`), []string{"l1"}; !slices.Equal(got, want) {
+		t.Fatalf("span query: shown %v, want %v", got, want)
+	}
+}
+
 func TestWhereLensFollowsTheForest(t *testing.T) {
 	f := projection.New()
 	r := where(t, `span{ span:status = error }`).Lens(f)
