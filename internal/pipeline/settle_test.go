@@ -174,6 +174,37 @@ func TestSettledOutput(t *testing.T) {
 	})
 }
 
+// TestPerTraceSkipsUnselected checks that an output sends only the traces
+// its stages keep something of: no header and no file for the rest.
+func TestPerTraceSkipsUnselected(t *testing.T) {
+	dir := t.TempDir()
+	errorsOnly := []plan.Stage{{Kind: plan.StageWhere, Query: `span{ span:status = error }`}}
+	p := plan.Plan{Outputs: []plan.Output{
+		{Stages: errorsOnly, View: plan.View{Kind: plan.ViewTree}, Emit: plan.Settled,
+			Sink: plan.Sink{Kind: plan.SinkStdout}},
+		{Stages: errorsOnly, View: plan.View{Kind: plan.ViewTree}, Emit: plan.Final,
+			Sink: plan.Sink{Kind: plan.SinkFile, Path: filepath.Join(dir, "{trace_id}.txt")}},
+	}}
+	r := newRig(t, p)
+	r.send(
+		domain.SpanUpserted{TraceID: "bad", SpanID: "r", Name: "failed", Status: domain.SpanStatusError},
+		domain.SpanClosed{TraceID: "bad", SpanID: "r"},
+		domain.SpanUpserted{TraceID: "good", SpanID: "r", Name: "fine"},
+		domain.SpanClosed{TraceID: "good", SpanID: "r"},
+	)
+	r.at(t0.Add(settleAfter))
+	r.end(t)
+
+	out := r.out.String()
+	if got := strings.Join(headers(out), ","); got != "bad settled" {
+		t.Fatalf("headers %q\n%s", got, out)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "bad.txt" {
+		t.Fatalf("want only bad.txt, got %v", entries)
+	}
+}
+
 func TestFilePerTrace(t *testing.T) {
 	dir := t.TempDir()
 	pattern := filepath.Join(dir, "golden", "{test.name}.txt")

@@ -328,13 +328,18 @@ func (d *Driver) send(o *output, logErr func(string, ...any)) {
 	}
 }
 
-// sendTrace renders one trace. A sink with a file per trace gets it as is;
+// sendTrace renders one trace, if the output's stages keep any of it. A sink with a file per trace gets it as is;
 // any other sink gets a header line naming the trace, its revision and its
 // state first, since one sink holds many traces and a trace can come again.
 func (d *Driver) sendTrace(o *output, id string, logErr func(string, ...any)) {
 	r := projection.OneTrace(o.reader, id)
 	rev := d.forest.Revision(id)
 	o.emitted[id] = rev
+	if nothingOf(r) {
+		// The output's stages keep nothing of this trace: it has no block
+		// and no file until a later revision shows something.
+		return
+	}
 	lines := o.view.Render(r, view.Viewport{})
 	if ts, ok := o.sink.(traceSink); ok {
 		if err := ts.WriteTrace(r, id, lines); err != nil {
@@ -346,6 +351,17 @@ func (d *Driver) sendTrace(o *output, id string, logErr func(string, ...any)) {
 	if err := o.sink.Write(append([]string{header}, lines...)); err != nil {
 		logErr("write output", "output", o.name, "err", err)
 	}
+}
+
+// nothingOf reports whether r shows no span and no log.
+func nothingOf(r projection.Reader) bool {
+	for range r.Spans() {
+		return false
+	}
+	for range r.Logs() {
+		return false
+	}
+	return true
 }
 
 // Close ends every output and returns praytel's exit code: the child's if
