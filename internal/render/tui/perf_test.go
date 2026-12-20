@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/barry-hennessy/praytel/internal/attrspec"
 	"github.com/barry-hennessy/praytel/internal/domain"
+	"github.com/barry-hennessy/praytel/internal/stage"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -108,6 +110,31 @@ func BenchmarkTreeView(b *testing.B) {
 				}
 				for b.Loop() {
 					_ = mm.View()
+				}
+			})
+		}
+	}
+}
+
+// paneStages are the stages of the panes that BenchmarkPaneTreeLayout lays
+// out, by name.
+var paneStages = []struct {
+	name   string
+	stages []stage.Stage
+}{
+	{"attrs", []stage.Stage{stage.Attrs(attrspec.All())}},
+}
+
+// BenchmarkPaneTreeLayout is laying out the tree of a pane that reads the
+// forest through its stages, which is what new telemetry costs such a pane.
+func BenchmarkPaneTreeLayout(b *testing.B) {
+	for _, traces := range unlessShort(10, 100, 400) {
+		for _, p := range paneStages {
+			m := largeModel(b, traces, 50, 40, true).
+				WithPanes([]Pane{{Name: "pane", Kind: PaneTree, Stages: p.stages}})
+			b.Run(fmt.Sprintf("stage=%s/traces=%d", p.name, traces), func(b *testing.B) {
+				for b.Loop() {
+					_ = m.layoutTree()
 				}
 			})
 		}
