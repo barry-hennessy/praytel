@@ -70,6 +70,8 @@ type paneState struct {
 	Pane
 	stream *stream.View
 	lines  []string
+	// lens is the forest through the pane's stages, made on first use.
+	lens projection.Reader
 }
 
 func viewOf(kind string) viewMode {
@@ -215,7 +217,14 @@ func (m Model) WithPanes(panes []Pane) Model {
 func (m Model) reader() projection.Reader {
 	var r projection.Reader = m.forest
 	if m.pane < len(m.panes) {
-		r = stage.LensAll(m.panes[m.pane].Stages, m.forest)
+		// One lens per pane, kept: a lens such as the where stage's works
+		// out what it shows once per change to the forest, and a new lens
+		// would work it out again on its first read.
+		p := m.panes[m.pane]
+		if p.lens == nil {
+			p.lens = stage.LensAll(p.Stages, m.forest)
+		}
+		r = p.lens
 	}
 	e, err, ok := m.structuredQuery()
 	if !ok || err != nil {
@@ -808,6 +817,7 @@ func (m Model) layoutTree() *treeLayout {
 	logMatches := m.matchingLogs()
 	logBranches := m.logBranches(children, inScope, logMatches)
 	t := &treeLayout{highlights: m.spanHighlights()}
+	r := m.reader()
 
 	visited := make(map[string]bool)
 	var walk func(sp *spanView, ancestors []lipgloss.Color)
@@ -822,7 +832,7 @@ func (m Model) layoutTree() *treeLayout {
 		}
 		s := treeSpan{sp: sp, ancestors: ancestors, line: t.lines}
 		for _, id := range sp.Logs {
-			log := m.reader().Log(id)
+			log := r.Log(id)
 			if log == nil || (m.mode == searchLogs && m.fuzzyQuery() != "" && !logMatches[id]) {
 				continue
 			}
