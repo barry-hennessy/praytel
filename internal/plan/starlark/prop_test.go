@@ -9,11 +9,14 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/barry-hennessy/praytel/internal/plan/starlark"
+	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
 )
 
 // These property tests state rules of design/PIPELINE.md about --execute,
-// and check them on generated scripts.
+// and check them on generated scripts. Each is written as
+// proptest.Check(t, setup, test): the setup function above a test draws
+// its case, and the test runs the code and then checks the result.
 
 // twoSpellings is one selection written both ways a script can write it.
 type twoSpellings struct {
@@ -57,21 +60,21 @@ func anySelection(t *rapid.T, depth int) twoSpellings {
 	}
 }
 
+func anySelectionOfDepthThree(t *rapid.T) twoSpellings { return anySelection(t, 3) }
+
 // "Queries go into Starlark as strings or as builder calls. Both make the
 // same query tree."
 func TestPropBuildersAndQueryStringsMakeTheSameQuery(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		sel := anySelection(rt, 3)
+	proptest.Check(t, anySelectionOfDepthThree, func(rt *rapid.T, sel twoSpellings) {
+		fromBuilders, buildersErr := whereQuery(t, sel.builder)
+		fromString, stringErr := whereQuery(t, fmt.Sprintf("%q", sel.text))
 
-		fromBuilders, err := whereQuery(t, sel.builder)
-		if err != nil {
-			rt.Fatalf("%s: %v", sel.builder, err)
+		if buildersErr != nil {
+			rt.Fatalf("%s: %v", sel.builder, buildersErr)
 		}
-		fromString, err := whereQuery(t, fmt.Sprintf("%q", sel.text))
-		if err != nil {
-			rt.Fatalf("%s: %v", sel.text, err)
+		if stringErr != nil {
+			rt.Fatalf("%s: %v", sel.text, stringErr)
 		}
-
 		if fromBuilders != fromString {
 			rt.Fatalf("builders: %s\n  made: %s\nstring:   %s\n  made: %s", sel.builder, fromBuilders, sel.text, fromString)
 		}
@@ -81,28 +84,28 @@ func TestPropBuildersAndQueryStringsMakeTheSameQuery(t *testing.T) {
 	})
 }
 
+// anyScript is a script of one output: stages, a view, a trigger, a sink.
+func anyScript(t *rapid.T) string {
+	sel := anySelection(t, 3)
+	output := rapid.SampledFrom([]string{
+		`snapshot("tree") | final | stdout | exit`,
+		`snapshot("tree", "graph", logs = True) | final | stderr`,
+		`tree() | tick | pane("left")`,
+		`graph() | tick | pane("right")`,
+	}).Draw(t, "output")
+	return fmt.Sprintf(`no_attrs() | where(%s) | %s`, sel.builder, output)
+}
+
 // "A script always gives the same plan": it has no clock, no randomness
 // and no I/O to read, so compiling it twice cannot differ.
 func TestPropAScriptAlwaysGivesTheSamePlan(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		sel := anySelection(rt, 3)
-		output := rapid.SampledFrom([]string{
-			`snapshot("tree") | final | stdout | exit`,
-			`snapshot("tree", "graph", logs = True) | final | stderr`,
-			`tree() | tick | pane("left")`,
-			`graph() | tick | pane("right")`,
-		}).Draw(rt, "output")
-		script := fmt.Sprintf(`no_attrs() | where(%s) | %s`, sel.builder, output)
+	proptest.Check(t, anyScript, func(rt *rapid.T, script string) {
+		once, onceErr := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
+		again, againErr := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
 
-		once, err := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
-		if err != nil {
-			rt.Fatalf("%s: %v", script, err)
+		if onceErr != nil || againErr != nil {
+			rt.Fatalf("%s: %v, %v", script, onceErr, againErr)
 		}
-		again, err := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
-		if err != nil {
-			rt.Fatalf("%s: %v", script, err)
-		}
-
 		if !reflect.DeepEqual(once, again) {
 			rt.Fatalf("%s\nfirst:  %s\nsecond: %s", script, once.Explain(), again.Explain())
 		}

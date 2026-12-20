@@ -68,11 +68,21 @@ cycles, spans that never end.
   to a second implementation to compare with: a second evaluator written with
   the same idea of the language proves nothing.
 - A property test is also documentation. Start it with the sentence of the
-  design or the manual that it checks, name it as that sentence would read
-  (`TestPropAFailedChildsExitCodeWins`), and write the body as given, when,
-  then. `internal/proptest/run.go` has the words for the given part:
-  `AnyRun`, `CompleteRun`, `run.InAnotherOrder`, `AnyQuery`,
-  `QueryOneLogDecides`, `AnyStage`, `AnyPlan`.
+  design or the manual that it checks, and name it as that sentence would
+  read (`TestPropAFailedChildsExitCodeWins`).
+- Keep setup, execution and checking apart, as
+  [sweet](https://github.com/barry-hennessy/test/tree/main/sweet) does for
+  ordinary tests. `proptest.Check(t, setup, test)` has the shape of
+  `sweet.Run`:
+  - The setup is a named function above the test
+    (`anyRunOfAnyPlanWhoseChildFails`) that draws everything the case needs
+    and returns it, as a struct when it is more than one thing. Nothing else
+    draws, and a case that does not apply is skipped there.
+    `internal/proptest/run.go` has the words for it: `AnyRun`, `CompleteRun`,
+    `run.InAnotherOrder`, `AnyQuery`, `QueryOneLogDecides`, `AnyStage`,
+    `AnyPlan`.
+  - The test gets the case. Its first paragraph runs the code under test and
+    keeps what came out; its second paragraph checks that and nothing more.
 
 The documented rules that have a property test:
 

@@ -14,10 +14,11 @@ import (
 )
 
 // These property tests state what the reference manual promises of a
-// snapshot ("Snapshots"), and check it on generated runs (see
-// internal/proptest).
+// snapshot ("Snapshots"), and check it on generated runs. Each is written
+// as proptest.Check(t, setup, test): the setup function above a test draws
+// its case, and the test runs the code and then checks the result.
 
-func anySnapshot(t *rapid.T) tui.SnapshotOptions {
+func anySnapshotOptions(t *rapid.T) tui.SnapshotOptions {
 	return tui.SnapshotOptions{
 		Tree:  true,
 		Graph: rapid.Bool().Draw(t, "graph"),
@@ -25,34 +26,50 @@ func anySnapshot(t *rapid.T) tui.SnapshotOptions {
 	}
 }
 
+// oneRunTwice is a complete run, and the same run with its events in
+// another order.
+type oneRunTwice struct {
+	run, sameRun proptest.Run
+	options      tui.SnapshotOptions
+}
+
+func aCompleteRunInTwoOrders(t *rapid.T) oneRunTwice {
+	run := proptest.CompleteRun(t)
+	return oneRunTwice{run: run, sameRun: run.InAnotherOrder(t), options: anySnapshotOptions(t)}
+}
+
 // A snapshot is "ordered by content rather than arrival, so the same run
 // produces the same bytes".
 func TestPropASnapshotDoesNotDependOnArrivalOrder(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.CompleteRun(t)
-		sameRun := run.InAnotherOrder(t)
-		opts := anySnapshot(t)
-
-		one := tui.Snapshot(run.Feed(), opts).Text
-		other := tui.Snapshot(sameRun.Feed(), opts).Text
+	proptest.Check(t, aCompleteRunInTwoOrders, func(t *rapid.T, g oneRunTwice) {
+		one := tui.Snapshot(g.run.Feed(), g.options).Text
+		other := tui.Snapshot(g.sameRun.Feed(), g.options).Text
 
 		if one != other {
-			t.Fatalf("one order:\n%s\nanother order:\n%s\nevents:\n%s\nin the other order:\n%s", one, other, run, sameRun)
+			t.Fatalf("one order:\n%s\nanother order:\n%s\nevents:\n%s\nin the other order:\n%s", one, other, g.run, g.sameRun)
 		}
 	})
+}
+
+// aRunToSnapshot is any run, awkward shapes included.
+type aRunToSnapshot struct {
+	run     proptest.Run
+	options tui.SnapshotOptions
+}
+
+func anyRunToSnapshot(t *rapid.T) aRunToSnapshot {
+	return aRunToSnapshot{run: proptest.AnyRun(t), options: anySnapshotOptions(t)}
 }
 
 // "Praytel prints a snapshot only when the run is provably complete: …
 // no span is unclosed, declared but unseen, missing its parent or in a
 // parent cycle, and at least one span arrived."
 func TestPropASnapshotHasNoProblemsOnlyWhenNothingIsMissing(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.AnyRun(t)
+	proptest.Check(t, anyRunToSnapshot, func(t *rapid.T, g aRunToSnapshot) {
+		problems := tui.Snapshot(g.run.Feed(), g.options).Problems
 
-		problems := tui.Snapshot(run.Feed(), anySnapshot(t)).Problems
-
-		if complete := len(problems) == 0; complete != run.NothingMissing() {
-			t.Fatalf("problems %q, but nothing missing is %t\nevents:\n%s", problems, run.NothingMissing(), run)
+		if complete := len(problems) == 0; complete != g.run.NothingMissing() {
+			t.Fatalf("problems %q, but nothing missing is %t\nevents:\n%s", problems, g.run.NothingMissing(), g.run)
 		}
 	})
 }
