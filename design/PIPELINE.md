@@ -270,7 +270,9 @@ Each check gives one of three results:
 - Pass.
 - Fail.
 - Incomplete. The trace has a reason that it is incomplete.
-  An incomplete trace never gives a pass.
+  An incomplete trace never gives a pass. A trace that was evicted before
+  its last revision was judged is incomplete. The whole run is incomplete
+  if telemetry was shed, the drain did not complete or the run was cut short.
 
 The report identifies each check by the canonical text of its statement.
 You can also give the argument `name = "..."`.

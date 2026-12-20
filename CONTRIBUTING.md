@@ -100,6 +100,11 @@ The documented rules that have a property test:
 | Builders and query strings make the same query | PIPELINE.md, Selections | `starlark.TestPropBuildersAndQueryStringsMakeTheSameQuery` |
 | A script always gives the same plan | PIPELINE.md, The `--execute` flag | `starlark.TestPropAScriptAlwaysGivesTheSamePlan` |
 | `&`, `\|`, `~`, `>>`, `child_of` | PIPELINE.md, Selections | `query.TestPropAndSelectsNoMoreThanEitherSide`, `query.TestPropOrSelectsExactlyWhatEitherSideSelects`, `query.TestPropNotSelectsEachSpanThatTheQueryDoesNot`, `query.TestPropBelowSelectsFromTheRightSideAndIncludesChildren` |
+| `never`, `some` and the counts say the same of a selection | PIPELINE.md, Checks | `check.TestPropOnACompleteRunExactlyOneOfNeverAndSomePasses`, `check.TestPropACountAgreesWithNeverAndSome` |
+| A report does not depend on when traces were judged | PIPELINE.md, Checks | `check.TestPropAReportDoesNotDependOnWhenTracesWereJudged` |
+| The anchor rule | PIPELINE.md, Checks | `check.TestPropACheckWhoseAnchorNeverMatchesFails` |
+| An incomplete trace or run never gives a pass | PIPELINE.md, Checks | `check.TestPropLosingDataNeverMakesACheckPass`, `check.TestPropARunWithoutItsEndNeverPasses` |
+| With checks: the child's code, else 4, else 3, else 0 | praytel(1), Exit status | `pipeline.TestPropAPlanOfChecksExitsAsItsWorstCheck` |
 | A query prints as text that parses back to it | praytel(1), Queries | `query.TestPropAQueryPrintsAsTextThatParsesBackToIt` |
 | The same run gives the same snapshot bytes | praytel(1), Snapshots | `tui.TestPropASnapshotDoesNotDependOnArrivalOrder` |
 | A snapshot prints only when nothing is missing, else exit 3 | praytel(1), Snapshots | `tui.TestPropASnapshotHasNoProblemsOnlyWhenNothingIsMissing`, `pipeline.TestPropASnapshotRunExitsThreeUnlessNothingIsMissing` |

@@ -487,3 +487,27 @@ func NegatesLogs(e query.Expr) bool {
 	}
 	return false
 }
+
+// IntersectsLogs reports whether e has & between two selections of logs.
+// Such a query keeps the logs in both, but also every span that has a log
+// of each, so it can select spans and no logs.
+func IntersectsLogs(e query.Expr) bool {
+	switch e := e.(type) {
+	case query.Inter:
+		if k, ok := query.RecordLocal(e); ok && k == query.KindLog {
+			return true
+		}
+		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
+	case query.Not:
+		return IntersectsLogs(e.X)
+	case query.Both:
+		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
+	case query.Either:
+		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
+	case query.Child:
+		return IntersectsLogs(e.Parent) || IntersectsLogs(e.Kid)
+	case query.Desc:
+		return IntersectsLogs(e.Anc) || IntersectsLogs(e.Kid)
+	}
+	return false
+}

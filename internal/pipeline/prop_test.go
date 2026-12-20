@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/proptest"
+	"github.com/barry-hennessy/praytel/internal/query"
 )
 
 // These property tests state rules of design/PIPELINE.md and the
@@ -130,6 +132,69 @@ func TestPropASettledOutputSendsEachTraceAtRisingRevisions(t *testing.T) {
 			if len(revisions) == 0 || revisions[len(revisions)-1] != atTheEnd.Revision(trace) {
 				rt.Fatalf("trace %s was sent at revisions %v, but its last revision is %d\nevents:\n%s", trace, revisions, atTheEnd.Revision(trace), g.run)
 			}
+		}
+	})
+}
+
+// aCheck is an output that judges one check and decides the exit code.
+func aCheck(c plan.Check) plan.Output {
+	return plan.Output{
+		View: plan.View{Kind: plan.ViewCheck, Check: &c},
+		Emit: plan.Settled,
+		Sink: plan.Sink{Kind: plan.SinkStderr, Exit: true},
+	}
+}
+
+// aPlanOfChecks is a run, and a plan of one to four checks of it.
+type aPlanOfChecks struct {
+	run    proptest.Run
+	checks []plan.Output
+}
+
+func anyPlanOfChecks(t *rapid.T) aPlanOfChecks {
+	g := aPlanOfChecks{run: proptest.AnyRun(t)}
+	n := rapid.IntRange(1, 4).Draw(t, "checks")
+	for i := range n {
+		g.checks = append(g.checks, aCheck(plan.Check{
+			Kind:   rapid.SampledFrom([]string{plan.CheckNever, plan.CheckSome}).Draw(t, "check"),
+			Name:   "check " + strconv.Itoa(i+1),
+			Select: query.Format(proptest.AnyQuery(t)),
+		}))
+	}
+	return g
+}
+
+// The exit codes of a run whose child exits 0, from the best to the worst.
+const (
+	allPass       = 0
+	oneIncomplete = plan.IncompleteExit // 3
+	oneFails      = 4
+)
+
+func worst(codes []int) int {
+	switch {
+	case slices.Contains(codes, oneFails):
+		return oneFails
+	case slices.Contains(codes, oneIncomplete):
+		return oneIncomplete
+	}
+	return allPass
+}
+
+// "If the child exits non-zero its code wins; otherwise praytel exits 4
+// if a check fails, 3 if one is incomplete, and 0 if all pass." So a plan
+// of several checks exits as the worst of them would alone.
+func TestPropAPlanOfChecksExitsAsItsWorstCheck(t *testing.T) {
+	proptest.Check(t, anyPlanOfChecks, func(rt *rapid.T, g aPlanOfChecks) {
+		together := drive(t, plan.Plan{Outputs: g.checks}, g.run.Events, 0, context.Background()).code
+		var alone []int
+		for _, c := range g.checks {
+			alone = append(alone, drive(t, plan.Plan{Outputs: []plan.Output{c}}, g.run.Events, 0, context.Background()).code)
+		}
+
+		if together != worst(alone) {
+			rt.Fatalf("the plan exits %d, but its checks alone exit %v\nplan: %s\nevents:\n%s",
+				together, alone, plan.Plan{Outputs: g.checks}.Explain(), g.run)
 		}
 	})
 }
