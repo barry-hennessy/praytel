@@ -194,6 +194,36 @@ func TestExitSink(t *testing.T) {
 	})
 }
 
+// TestCheckOnLostData checks that a check does not pass a run it did not
+// see whole: cut short, or with its drain never completed.
+func TestCheckOnLostData(t *testing.T) {
+	p := plan.Plan{Outputs: []plan.Output{{
+		View: plan.View{Kind: plan.ViewCheck, Check: &plan.Check{
+			Kind: plan.CheckNever, Name: "no errors", Select: `span{ span:status = error }`}},
+		Emit: plan.Settled,
+		Sink: plan.Sink{Kind: plan.SinkStderr, Exit: true},
+	}}}
+	if r := drive(t, p, run(), 0, context.Background()); r.code != 0 {
+		t.Fatalf("a whole run: %+v", r)
+	}
+	evs := run()
+	if r := drive(t, p, evs[:len(evs)-1], 0, context.Background()); r.code != plan.IncompleteExit ||
+		!strings.Contains(r.stderr, "incomplete run: drain_incomplete") {
+		t.Fatalf("no drain: %+v", r)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := drive(t, p, run(), 0, ctx); r.code != plan.IncompleteExit ||
+		!strings.Contains(r.stderr, "incomplete run: interrupted") {
+		t.Fatalf("cut short: %+v", r)
+	}
+	evs = append([]domain.Event{domain.ForestShed{}}, run()...)
+	if r := drive(t, p, evs, 0, context.Background()); r.code != plan.IncompleteExit ||
+		!strings.Contains(r.stderr, "incomplete: shed") {
+		t.Fatalf("shed: %+v", r)
+	}
+}
+
 func TestCompileRejects(t *testing.T) {
 	cases := map[string]plan.Plan{
 		"invalid plan": {},

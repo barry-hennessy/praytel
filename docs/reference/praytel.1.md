@@ -266,8 +266,10 @@ happens, write `never(S)`.
 
 A trace with something missing (a span that named a parent that never
 arrived, a span that logs named but that never arrived, a span that never
-ended, telemetry dropped under memory pressure) never passes: its result is
-`incomplete`. `--format=ndjson` reports one JSON object per judged trace
+ended, telemetry dropped under memory pressure, a trace evicted before it
+was judged) never passes: its result is `incomplete`. Nor does a check pass
+a run it did not see whole: one cut short by a signal, or whose telemetry
+was not all read. `--format=ndjson` reports one JSON object per judged trace
 (`check`, `trace_id`, `revision`, `outcome`, `evidence`,
 `incomplete_reasons`) and one for the run.
 

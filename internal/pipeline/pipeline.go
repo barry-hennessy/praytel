@@ -53,7 +53,8 @@ type output struct {
 	view    view.View
 	trigger plan.Trigger
 	sink    Sink
-	// exit is true for an output whose sink decides the exit code.
+	// exit is true for an output that gives a verdict on the run: its sink
+	// decides the exit code, or its view is a check.
 	exit bool
 	// perTrace outputs render one trace at a time: the trigger settled, or
 	// a file path with placeholders. emitted is the revision of each trace
@@ -192,7 +193,7 @@ func (d *Driver) compile(o plan.Output, deps Deps) (*output, error) {
 		sink:     sink,
 		perTrace: o.Emit == plan.Settled || o.Sink.Templated(),
 		emitted:  map[string]int{},
-		exit:     o.Sink.Exit,
+		exit:     o.Sink.Exit || o.View.Kind == plan.ViewCheck,
 	}, nil
 }
 

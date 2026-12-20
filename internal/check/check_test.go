@@ -50,6 +50,7 @@ func judge(t *testing.T, c plan.Check, f *projection.Forest) (*check.View, []str
 		t.Fatal(err)
 	}
 	f.Finalize()
+	v.Observe(domain.DrainComplete{}, f)
 	return v, v.Finish(f)
 }
 
@@ -132,6 +133,7 @@ func TestLateSpanReopensTheJudgement(t *testing.T) {
 		f.Apply(ev)
 	}
 	f.Finalize()
+	v.Observe(domain.DrainComplete{}, f)
 	lines := v.Finish(f)
 	if v.Outcome() != check.Pass {
 		t.Fatalf("outcome %s\n%s", v.Outcome(), strings.Join(lines, "\n"))
@@ -148,10 +150,105 @@ func TestEvictedTraceKeepsItsJudgement(t *testing.T) {
 	v.Render(projection.OneTrace(f, "t1"), view.Viewport{})
 	f.Apply(domain.ForestEvicted{TraceID: "t1"})
 	f.Finalize()
+	v.Observe(domain.DrainComplete{}, f)
 	v.Finish(f)
 	if v.Outcome() != check.Fail {
 		t.Fatalf("outcome %s", v.Outcome())
 	}
+}
+
+// TestLostDataNeverPasses checks that a check does not pass on data it
+// did not see: a trace evicted before it was judged, or judged and then
+// changed; shed telemetry; a drain that never completed; a run cut short.
+func TestLostDataNeverPasses(t *testing.T) {
+	noErrors := plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:name = "DROP" }`}
+	cases := map[string]struct {
+		run    func(v *check.View, f *projection.Forest)
+		want   check.Outcome
+		reason string
+	}{
+		"evicted before it was judged": {
+			run: func(v *check.View, f *projection.Forest) {
+				f.Apply(domain.ForestEvicted{TraceID: "t1"})
+				v.Observe(domain.ForestEvicted{TraceID: "t1"}, f)
+				v.Observe(domain.DrainComplete{}, f)
+			},
+			want: check.Incomplete, reason: "trace t1 revision 0: incomplete: evicted",
+		},
+		"evicted after it was judged whole": {
+			run: func(v *check.View, f *projection.Forest) {
+				v.Render(projection.OneTrace(f, "t1"), view.Viewport{})
+				f.Apply(domain.ForestEvicted{TraceID: "t1"})
+				v.Observe(domain.ForestEvicted{TraceID: "t1"}, f)
+				v.Observe(domain.DrainComplete{}, f)
+			},
+			want: check.Pass,
+		},
+		"changed after it was judged, then evicted": {
+			run: func(v *check.View, f *projection.Forest) {
+				v.Render(projection.OneTrace(f, "t1"), view.Viewport{})
+				late := domain.SpanUpserted{TraceID: "t1", SpanID: "late", Name: "DROP"}
+				f.Apply(late)
+				v.Observe(late, f)
+				f.Apply(domain.ForestEvicted{TraceID: "t1"})
+				v.Observe(domain.ForestEvicted{TraceID: "t1"}, f)
+				v.Observe(domain.DrainComplete{}, f)
+			},
+			want: check.Incomplete, reason: "incomplete: evicted",
+		},
+		"telemetry shed after a trace was judged": {
+			run: func(v *check.View, f *projection.Forest) {
+				v.Render(projection.OneTrace(f, "t1"), view.Viewport{})
+				f.Apply(domain.ForestEvicted{TraceID: "t1"})
+				v.Observe(domain.ForestEvicted{TraceID: "t1"}, f)
+				f.Apply(domain.ForestShed{})
+				v.Observe(domain.ForestShed{}, f)
+				v.Observe(domain.DrainComplete{}, f)
+			},
+			want: check.Incomplete, reason: "trace t1 revision 8: incomplete: shed",
+		},
+		"the drain never completed": {
+			run:  func(*check.View, *projection.Forest) {},
+			want: check.Incomplete, reason: "incomplete run: drain_incomplete",
+		},
+		"the run was cut short": {
+			run: func(v *check.View, f *projection.Forest) {
+				v.Interrupt()
+				v.Observe(domain.DrainComplete{}, f)
+			},
+			want: check.Incomplete, reason: "incomplete run: interrupted",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := shop()
+			v, err := check.New(noErrors, check.Text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.run(v, f)
+			f.Finalize()
+			out := strings.Join(v.Finish(f), "\n")
+			if v.Outcome() != c.want || !strings.Contains(out, c.reason) {
+				t.Fatalf("outcome %s, want %s with %q\n%s", v.Outcome(), c.want, c.reason, out)
+			}
+		})
+	}
+
+	t.Run("a failure stays a failure", func(t *testing.T) {
+		f := shop()
+		v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}, check.Text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Apply(domain.ForestShed{})
+		v.Observe(domain.ForestShed{}, f)
+		f.Finalize()
+		v.Finish(f)
+		if v.Outcome() != check.Fail {
+			t.Fatalf("outcome %s", v.Outcome())
+		}
+	})
 }
 
 func TestNDJSON(t *testing.T) {
@@ -161,6 +258,7 @@ func TestNDJSON(t *testing.T) {
 	}
 	f := shop()
 	f.Finalize()
+	v.Observe(domain.DrainComplete{}, f)
 	lines := v.Finish(f)
 	if len(lines) != 4 { // three traces and the run
 		t.Fatalf("%d lines:\n%s", len(lines), strings.Join(lines, "\n"))

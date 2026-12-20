@@ -4,6 +4,11 @@
 // and once more when the run is final; it keeps a trace's judgement after
 // the trace is evicted. Run-wide statements (some, a count on its own and
 // the anchor rule) are decided when the run is final.
+//
+// A check never passes on data it did not see. A trace evicted before its
+// last revision was judged is incomplete, and so is the whole run when
+// telemetry was shed, when the drain never completed or when the run was
+// cut short.
 package check
 
 import (
@@ -58,12 +63,27 @@ type View struct {
 
 	traces  map[string]*judged
 	outcome Outcome
+
+	// touched holds the traces with events since they were last judged.
+	touched map[string]bool
+	// What the run lost: see Observe and Interrupt.
+	drained, shed, interrupted bool
 }
 
 var (
-	_ view.View     = (*View)(nil)
-	_ view.Finisher = (*View)(nil)
-	_ view.Verdict  = (*View)(nil)
+	_ view.View        = (*View)(nil)
+	_ view.Finisher    = (*View)(nil)
+	_ view.Verdict     = (*View)(nil)
+	_ view.Interrupter = (*View)(nil)
+)
+
+// Reasons a trace or the run is incomplete, besides those the projection
+// gives (see projection.Forest.Incomplete).
+const (
+	reasonEvicted     = "evicted"
+	reasonShed        = "shed"
+	reasonNoDrain     = "drain_incomplete"
+	reasonInterrupted = "interrupted"
 )
 
 // judged is the last judgement of one trace.
@@ -79,7 +99,7 @@ type judged struct {
 
 // New compiles a check.
 func New(spec plan.Check, format Format) (*View, error) {
-	v := &View{spec: spec, format: format, traces: map[string]*judged{}}
+	v := &View{spec: spec, format: format, traces: map[string]*judged{}, touched: map[string]bool{}}
 	var err error
 	if v.sel, err = query.Parse(spec.Select); err != nil {
 		return nil, err
@@ -117,8 +137,58 @@ func Anchors(e query.Expr) []query.Expr {
 	return nil
 }
 
-// Observe does nothing: a check judges whole traces.
-func (v *View) Observe(domain.Event, projection.Reader) {}
+// Observe judges nothing: a check judges whole traces. It records what
+// the run lost, so that a check never passes on data it did not see.
+func (v *View) Observe(ev domain.Event, _ projection.Reader) {
+	switch ev := ev.(type) {
+	case domain.SpanUpserted:
+		v.touched[ev.TraceID] = true
+	case domain.SpanParentLinked:
+		v.touched[ev.TraceID] = true
+	case domain.SpanClosed:
+		v.touched[ev.TraceID] = true
+	case domain.LogReceived:
+		v.touched[ev.TraceID] = true
+	case domain.LogAssigned:
+		v.touched[ev.TraceID] = true
+	case domain.DrainComplete:
+		v.drained = true
+	case domain.ForestShed:
+		v.shed = true
+	case domain.ForestEvicted:
+		v.evict(ev.TraceID)
+	}
+}
+
+// evict records that the trace is gone. Its judgement stays if it covers
+// everything that arrived; otherwise the trace was never judged whole.
+func (v *View) evict(id string) {
+	j := v.traces[id]
+	if j != nil && !v.touched[id] {
+		return
+	}
+	if j == nil {
+		j = &judged{outcome: Incomplete}
+		v.traces[id] = j
+	}
+	v.lacks(j, reasonEvicted)
+	delete(v.touched, id)
+}
+
+// lacks adds a reason that j is incomplete. A failure that missing data
+// cannot undo stays a failure.
+func (v *View) lacks(j *judged, reason string) {
+	if !slices.Contains(j.reasons, reason) {
+		j.reasons = append(j.reasons, reason)
+		slices.Sort(j.reasons)
+	}
+	if j.outcome == Pass || v.spec.Kind == plan.CheckEvery {
+		j.outcome = Incomplete
+	}
+}
+
+// Interrupt records that the run was cut short.
+func (v *View) Interrupt() { v.interrupted = true }
 
 // Render judges every trace r holds (one, when the driver sends a settled
 // trace) and reports nothing yet: the report comes at Finish.
@@ -134,6 +204,7 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 	if j := v.traces[id]; j != nil && j.revision == rev && rev != 0 {
 		return
 	}
+	delete(v.touched, id)
 	j := &judged{revision: rev, outcome: Pass, reasons: r.Incomplete(id)}
 	for _, a := range v.anchors {
 		j.anchors = append(j.anchors, len(query.Eval(a, t).Spans))
@@ -245,9 +316,29 @@ func keys(trace string, r query.Result) []string {
 func (v *View) Finish(r projection.Reader) []string {
 	v.Render(r, view.Viewport{})
 
+	// What the run lost. Shed telemetry may have belonged to any trace,
+	// judged before the shed or after.
+	var lost []string
+	if v.interrupted {
+		lost = append(lost, reasonInterrupted)
+	}
+	if !v.drained {
+		lost = append(lost, reasonNoDrain)
+	}
+	if v.shed {
+		lost = append(lost, reasonShed)
+		for _, j := range v.traces {
+			v.lacks(j, reasonShed)
+		}
+	}
+
 	ids := slices.Sorted(maps.Keys(v.traces))
 	v.outcome = Pass
 	var notes []string
+	if len(lost) > 0 {
+		v.outcome = Incomplete
+		notes = append(notes, "incomplete run: "+strings.Join(lost, ", "))
+	}
 	for _, id := range ids {
 		switch v.traces[id].outcome {
 		case Fail:
