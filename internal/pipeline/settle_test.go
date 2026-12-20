@@ -205,6 +205,29 @@ func TestPerTraceSkipsUnselected(t *testing.T) {
 	}
 }
 
+// TestPerTraceTableSkipsEmpty checks that a table sent per trace has no
+// block for a trace with no row.
+func TestPerTraceTableSkipsEmpty(t *testing.T) {
+	p := plan.Plan{Outputs: []plan.Output{{
+		View: plan.View{Kind: plan.ViewTable, Select: `span{ span:status = error }`, Columns: []string{"span:name"}},
+		Emit: plan.Settled,
+		Sink: plan.Sink{Kind: plan.SinkStdout},
+	}}}
+	r := newRig(t, p)
+	r.send(
+		domain.SpanUpserted{TraceID: "bad", SpanID: "r", Name: "failed", Status: domain.SpanStatusError},
+		domain.SpanClosed{TraceID: "bad", SpanID: "r"},
+		domain.SpanUpserted{TraceID: "good", SpanID: "r", Name: "fine"},
+		domain.SpanClosed{TraceID: "good", SpanID: "r"},
+	)
+	r.at(t0.Add(settleAfter))
+	r.end(t)
+	out := r.out.String()
+	if got := strings.Join(headers(out), ","); got != "bad settled" || !strings.Contains(out, "failed") {
+		t.Fatalf("headers %q\n%s", got, out)
+	}
+}
+
 func TestFilePerTrace(t *testing.T) {
 	dir := t.TempDir()
 	pattern := filepath.Join(dir, "golden", "{test.name}.txt")

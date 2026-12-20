@@ -56,3 +56,10 @@ type Finisher interface {
 type Verdict interface {
 	ExitCode() int
 }
+
+// Selector is a view that shows only part of what it reads, and can say
+// whether it would show anything of r. The driver passes over a trace that
+// such a view shows nothing of.
+type Selector interface {
+	Selects(r projection.Reader) bool
+}

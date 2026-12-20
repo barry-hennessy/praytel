@@ -61,6 +61,9 @@ const (
 	ViewGraph = "graph"
 	// ViewCheck judges a statement about selections (see Check).
 	ViewCheck = "check"
+	// ViewTable writes one row per span that Select selects, with the
+	// fields of Columns.
+	ViewTable = "table"
 )
 
 // Check kinds; see design/PIPELINE.md, "Checks".
@@ -117,6 +120,9 @@ type View struct {
 	Logs bool `json:"logs,omitempty"`
 	// Check is the statement of a check view.
 	Check *Check `json:"check,omitempty"`
+	// Select and Columns are a table view's rows and columns.
+	Select  string   `json:"select,omitempty"`
+	Columns []string `json:"columns,omitempty"`
 }
 
 // Trigger tells a view when to send output.
@@ -202,6 +208,18 @@ func (o Output) validate() error {
 		if err := o.View.Check.validate(); err != nil {
 			errs = append(errs, err)
 		}
+	case ViewTable:
+		if err := parseQuery(o.View.Select); err != nil {
+			errs = append(errs, fmt.Errorf("view table: select: %w", err))
+		}
+		if len(o.View.Columns) == 0 {
+			errs = append(errs, errors.New("view table needs columns"))
+		}
+		for _, c := range o.View.Columns {
+			if err := query.CheckColumn(c); err != nil {
+				errs = append(errs, fmt.Errorf("view table: %w", err))
+			}
+		}
 	case ViewStream, ViewTree, ViewGraph:
 		if len(o.View.Sections) > 0 {
 			errs = append(errs, fmt.Errorf("view %s has no sections", o.View.Kind))
@@ -257,6 +275,15 @@ func (o Output) validate() error {
 	return errors.Join(errs...)
 }
 
+// parseQuery checks a query that stands alone.
+func parseQuery(src string) error {
+	e, err := query.Parse(src)
+	if err != nil {
+		return err
+	}
+	return query.CheckVars(e)
+}
+
 // validateWhere checks a where query. The stream writes each line as its
 // event comes and never takes one back, so on a stream a query must be one
 // that a single log decides (design/PIPELINE.md, rule 4). Every other view
@@ -264,6 +291,9 @@ func (o Output) validate() error {
 func (o Output) validateWhere(src string) error {
 	e, err := query.Parse(src)
 	if err != nil {
+		return err
+	}
+	if err := query.CheckVars(e); err != nil {
 		return err
 	}
 	if o.View.Kind == ViewStream {
@@ -279,16 +309,32 @@ func (c *Check) validate() error {
 		return errors.New("view check needs a check")
 	}
 	var errs []error
-	parse := func(what, src string) {
-		if _, err := query.Parse(src); err != nil {
+	parse := func(what, src string) query.Expr {
+		e, err := query.Parse(src)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("check %s: %s: %w", c.Name, what, err))
 		}
+		return e
 	}
-	parse("select", c.Select)
+	vars := func(err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("check %s: %w", c.Name, err))
+		}
+	}
+	sel := parse("select", c.Select)
 	switch c.Kind {
-	case CheckNever, CheckSome:
 	case CheckEvery:
-		parse("anchor", c.Anchor)
+		// The anchor binds variables for the selection, like the left of >>.
+		if anchor := parse("anchor", c.Anchor); anchor != nil && sel != nil {
+			vars(query.CheckVarsBelow(anchor, sel))
+		}
+	default:
+		if sel != nil {
+			vars(query.CheckVars(sel))
+		}
+	}
+	switch c.Kind {
+	case CheckNever, CheckSome, CheckEvery:
 	case CheckCount:
 		if c.Count == nil {
 			errs = append(errs, fmt.Errorf("check %s needs a count", c.Name))
@@ -319,7 +365,7 @@ func triggerFits(view string, t Trigger) bool {
 		return t == Each || t == Tick
 	case ViewTree, ViewGraph:
 		return t == Tick || t == Settled || t == Final
-	case ViewSnapshot, ViewCheck:
+	case ViewSnapshot, ViewCheck, ViewTable:
 		return t == Settled || t == Final
 	}
 	return true // an unknown view is reported on its own

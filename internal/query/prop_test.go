@@ -350,7 +350,7 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 				s.unknownParent = s.unknownParent || ev.ParentSpanID == proptest.UnknownParent
 			}
 		}
-		for _, op := range []string{" && ", " || ", " & ", "!", " > ", " >> ", "log{", "=~", "*=", "exists("} {
+		for _, op := range []string{" && ", " || ", " & ", "!", " > ", " >> ", " ~> ", "count(", "duration", "log{", "=~", "*=", "exists("} {
 			s.ops[op] = strings.Contains(query.Format(e), op)
 		}
 		return s
@@ -378,7 +378,8 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 		"selected something": n * 30 / 100, "selected logs": n * 8 / 100, "has logs": n * 80 / 100,
 		"stand-in span": n * 30 / 100, "log on a missing span": n * 10 / 100, "unknown parent": n * 10 / 100,
 		" && ": n / 20, " || ": n / 20, " & ": n / 20, "!": n / 20, " > ": n / 20, " >> ": n / 20,
-		"log{": n / 5, "=~": n / 20, "*=": n / 20, "exists(": n / 20,
+		" ~> ": n / 40, "count(": n / 40, "duration": n / 20,
+		"log{": n / 5, "=~": n / 40, "*=": n / 40, "exists(": n / 20,
 	}
 	for name, min := range atLeast {
 		if count[name] < min {
@@ -386,4 +387,181 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 		}
 	}
 	t.Logf("of %d cases: %v", n, count)
+}
+
+// "A ~> B (B with an earlier sibling in A)": it selects from B only.
+func TestPropAfterSelectsFromTheRightSide(t *testing.T) {
+	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
+		b := g.selects(g.b)
+		afterA := g.selects(query.After{Prev: g.a, Next: g.b})
+
+		for trace := range g.traces {
+			if !within(afterA[trace], b[trace]) {
+				g.broken(t, trace, "A ~> B has an item B lacks\nA ~> B: %s\nB: %s", show(afterA[trace]), show(b[trace]))
+			}
+		}
+	})
+}
+
+// aRunAQueryAndACount is a run, a query A, and the N of count(A) >= N.
+type aRunAQueryAndACount struct {
+	aRunAndQueries
+	n int64
+}
+
+func anyRunQueryAndCount(t *rapid.T) aRunAQueryAndACount {
+	return aRunAQueryAndACount{aRunAndQueries: aRunAndAQuery(t), n: rapid.Int64Range(0, 3).Draw(t, "N")}
+}
+
+// "count(A) >= N keeps the items of A only if the trace has that many":
+// it selects all of A or nothing, and all of A when N is 0.
+func TestPropACountKeepsAllOfTheSelectionOrNone(t *testing.T) {
+	proptest.Check(t, anyRunQueryAndCount, func(t *rapid.T, g aRunAQueryAndACount) {
+		a := g.selects(g.a)
+		counted := g.selects(query.Count{X: g.a, Op: query.Ge, N: g.n})
+
+		for trace := range g.traces {
+			if !counted[trace].Empty() && !same(counted[trace], a[trace]) {
+				g.broken(t, trace, "count(A) >= %d kept part of A\ncounted: %s\nA: %s", g.n, show(counted[trace]), show(a[trace]))
+			}
+			if g.n == 0 && !same(counted[trace], a[trace]) {
+				g.broken(t, trace, "count(A) >= 0 is not A\ncounted: %s\nA: %s", show(counted[trace]), show(a[trace]))
+			}
+		}
+	})
+}
+
+// aRunAndAQueryWithVariablesThatValidationAccepts: the query A uses
+// variables, and CheckVars has no complaint about them.
+func aRunAndAQueryWithVariablesThatValidationAccepts(t *rapid.T) aRunAndQueries {
+	q := proptest.Query(t, proptest.Queries{Vars: true})
+	if query.CheckVars(q) != nil {
+		t.Skip("validation rejects the query: nothing to hold it to")
+	}
+	return aRunAndQueries{world: drawWorld(t), a: q}
+}
+
+// "Plan validation rejects a variable that nothing binds, because a
+// comparison with such a variable is true for every value." So a query
+// that validation (CheckVars) accepts never compares with a variable
+// that nothing has bound.
+func TestPropAVariableThatValidationAcceptsIsAlwaysBound(t *testing.T) {
+	var comparedUnbound []string
+	defer query.SetUnboundHook(func(name string) { comparedUnbound = append(comparedUnbound, name) })()
+
+	proptest.Check(t, aRunAndAQueryWithVariablesThatValidationAccepts, func(t *rapid.T, g aRunAndQueries) {
+		comparedUnbound = nil
+		g.selects(g.a)
+
+		if len(comparedUnbound) > 0 {
+			t.Fatalf("%s passes validation, but evaluating it compared with unbound %v\nevents:\n%s",
+				query.Format(g.a), comparedUnbound, proptest.Describe(g.events))
+		}
+	})
+}
+
+// aRunAndABoundVariable is a run and a query whose anchor binds a
+// variable that the other side uses: span{ n = $x } >> span{ k = $x * 2 }.
+type aRunAndABoundVariable struct {
+	aRunAndQueries // A is the query
+	bound          proptest.BoundQuery
+}
+
+func anyRunAndBoundVariable(t *rapid.T) aRunAndABoundVariable {
+	b := proptest.Bound(t)
+	if err := query.Check(b.Expr); err != nil {
+		t.Fatal(err)
+	}
+	if err := query.CheckVars(b.Expr); err != nil {
+		t.Fatalf("%s: %v", query.Format(b.Expr), err)
+	}
+	return aRunAndABoundVariable{aRunAndQueries: aRunAndQueries{world: drawWorld(t), a: b.Expr}, bound: b}
+}
+
+// writtenOut evaluates the query once for each value the variable's field
+// has on a span of the trace, with the variable written out as that
+// value, and joins the results: trace → result.
+func (g aRunAndABoundVariable) writtenOut() map[string]query.Result {
+	out := map[string]query.Result{}
+	for id, tr := range g.traces {
+		joined := query.Result{Spans: map[string]bool{}, Logs: map[string]bool{}}
+		seen := map[string]bool{}
+		for _, sp := range g.spans(id) {
+			v, ok := attrOf(sp.Attributes, g.bound.Field.Name)
+			if key := v.Kind().String() + ":" + v.String(); !ok || seen[key] {
+				continue
+			} else {
+				seen[key] = true
+			}
+			b := g.bound
+			one := proptest.Relate(b.Rel, proptest.WithValue(b.Anchor, b.Var, v), proptest.WithValue(b.Kid, b.Var, v))
+			joined = union(joined, query.Eval(one, tr))
+		}
+		out[id] = joined
+	}
+	return out
+}
+
+// "A variable binds to a value in the anchor. The check then uses that
+// value below the anchor." So the query selects what it would with the
+// variable written out as each value the anchor's spans have, in turn.
+func TestPropAVariableStandsForEachValueItsAnchorHas(t *testing.T) {
+	proptest.Check(t, anyRunAndBoundVariable, func(t *rapid.T, g aRunAndABoundVariable) {
+		withTheVariable := g.selects(g.a)
+		writtenOut := g.writtenOut()
+
+		for trace := range g.traces {
+			if !same(withTheVariable[trace], writtenOut[trace]) {
+				g.broken(t, trace, "with the variable: %s\nwritten out as each value: %s", show(withTheVariable[trace]), show(writtenOut[trace]))
+			}
+		}
+	})
+}
+
+func attrOf(attrs []domain.Attr, key string) (domain.Value, bool) {
+	for _, a := range attrs {
+		if a.Key == key {
+			return a.Value, true
+		}
+	}
+	return domain.Value{}, false
+}
+
+// The share of queries with variables that CheckVars accepts and rejects:
+// both must turn up for TestPropAVariableThatValidationAcceptsIsAlwaysBound to
+// mean anything.
+func TestPropVariableGeneratorIsNotVacuous(t *testing.T) {
+	gen := rapid.Custom(func(t *rapid.T) query.Expr { return proptest.Query(t, proptest.Queries{Vars: true}) })
+	const n = 400
+	var with, accepted, rejected int
+	for i := range n {
+		e := gen.Example(i)
+		if len(query.Vars(e)) == 0 {
+			continue
+		}
+		with++
+		if query.CheckVars(e) == nil {
+			accepted++
+		} else {
+			rejected++
+		}
+	}
+	if with < n/4 || accepted < n/10 || rejected < n/20 {
+		t.Errorf("of %d queries, %d have variables: %d accepted, %d rejected", n, with, accepted, rejected)
+	}
+	t.Logf("of %d queries, %d have variables: %d accepted, %d rejected", n, with, accepted, rejected)
+}
+
+// A selection that reads the trace's duration is not one a single record
+// decides: the stream, which has only the record, must not take it.
+func TestTraceDurationNeedsTheTrace(t *testing.T) {
+	for _, src := range []string{`span{ trace:duration > 1s }`, `log{ log:body *= "x" && trace:duration > 1s }`, `!log{ trace:duration < 1s }`} {
+		e, err := query.Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, local := query.RecordLocal(e); local {
+			t.Fatalf("RecordLocal(%s) is true", src)
+		}
+	}
 }

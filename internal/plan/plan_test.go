@@ -38,6 +38,36 @@ func TestValidate(t *testing.T) {
 			o.Emit = plan.Final
 		}, `unknown snapshot section "pie"`},
 	}
+	check := func(c plan.Check) func(*plan.Output) {
+		return func(o *plan.Output) {
+			c.Name = "c"
+			o.View = plan.View{Kind: plan.ViewCheck, Check: &c}
+			o.Emit = plan.Settled
+		}
+	}
+	cases["every binds for has"] = struct {
+		edit func(*plan.Output)
+		want string
+	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span{ input = $x }`, Select: `span{ output = $x * 2 }`}), ""}
+	cases["every with a misspelt variable"] = struct {
+		edit func(*plan.Output)
+		want string
+	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span{ input = $x }`, Select: `span{ output = $y }`}), "nothing binds $y"}
+	cases["every with an anchor that cannot bind"] = struct {
+		edit func(*plan.Output)
+		want string
+	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span{ input = $x } & span{ span:name = "t" }`, Select: `span{ output = $x }`}), "nothing binds $x"}
+	cases["never with a variable"] = struct {
+		edit func(*plan.Output)
+		want string
+	}{check(plan.Check{Kind: plan.CheckNever, Select: `span{ output = $x }`}), "nothing binds $x"}
+	cases["where with a variable"] = struct {
+		edit func(*plan.Output)
+		want string
+	}{func(o *plan.Output) {
+		o.View.Kind, o.Emit = plan.ViewTree, plan.Final
+		o.Stages = []plan.Stage{{Kind: plan.StageWhere, Query: `span{ output = $x }`}}
+	}, "nothing binds $x"}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			o := stream()
