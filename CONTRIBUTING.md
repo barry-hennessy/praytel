@@ -43,3 +43,27 @@ with `make bench-diff`.
 `internal/capture`, `internal/render/stream`, `internal/render/tui` (`New`,
 `Run`), `internal/ingest` and `cmd/praytel` follow the rule. `internal/filter`,
 `internal/attrspec` and `internal/render/snapshot` take no tracer yet.
+
+## Property tests
+
+Tests named `TestProp…` state a law (a query prints as text that parses back
+to it; the stream and the other views keep the same logs; what a `where`
+stage selects, the tree draws) and check it on generated runs and queries.
+The generators are in `internal/proptest`, built on
+[rapid](https://pkg.go.dev/pgregory.net/rapid). They draw from one small
+vocabulary so that a random query selects something, and they make the awkward
+shapes on purpose: logs on no real span, parents that never arrive, parent
+cycles, spans that never end.
+
+- `go test ./...` runs 100 cases of each property. For a longer run:
+  `go test ./internal/... -run Prop -rapid.checks=20000`.
+- A failure prints the query, the events and a seed, shrunk as far as rapid
+  can, and writes the case to `testdata/rapid/`, where every later run tries it
+  first. Commit that file with the fix: it is the regression test.
+- A property that holds because nothing was selected shows nothing.
+  `TestPropGeneratorsAreNotVacuous` fails when too few cases select something
+  or an operator or shape stops turning up; extend it when you extend a
+  generator.
+- Prefer a property that makes two parts of praytel agree, or an algebraic law,
+  to a second implementation to compare with: a second evaluator written with
+  the same idea of the language proves nothing.
