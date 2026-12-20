@@ -389,10 +389,50 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 	t.Logf("of %d cases: %v", n, count)
 }
 
-// A query that CheckVars accepts never compares with a variable that
-// nothing has bound. Such a comparison holds for any value, so reaching it
-// means a variable that selects everything got past validation.
-func TestPropAcceptedVariablesAreBound(t *testing.T) {
+// "A ~> B (B with an earlier sibling in A)": it selects from B only.
+func TestPropAfterSelectsFromTheRightSide(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		a, b := proptest.AnyQuery(t), proptest.AnyQuery(t)
+
+		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
+			B := selects(b)
+			after := selects(query.After{Prev: a, Next: b})
+			if !within(after, B) {
+				return "A ~> B has an item B lacks\nA ~> B: " + show(after) + "\nB: " + show(B)
+			}
+			return ""
+		}, a, b)
+	})
+}
+
+// "count(A) >= N keeps the items of A only if the trace has that many":
+// it selects all of A or nothing, and all of A when N is 0.
+func TestPropACountKeepsAllOfTheSelectionOrNone(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		w := drawWorld(t)
+		a := proptest.AnyQuery(t)
+		n := rapid.Int64Range(0, 3).Draw(t, "N")
+
+		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
+			A := selects(a)
+			counted := selects(query.Count{X: a, Op: query.Ge, N: n})
+			switch {
+			case !counted.Empty() && !same(counted, A):
+				return fmt.Sprintf("count(A) >= %d kept part of A\ncounted: %s\nA: %s", n, show(counted), show(A))
+			case n == 0 && !same(counted, A):
+				return "count(A) >= 0 is not A\ncounted: " + show(counted) + "\nA: " + show(A)
+			}
+			return ""
+		}, a)
+	})
+}
+
+// "Plan validation rejects a variable that nothing binds, because a
+// comparison with such a variable is true for every value." So a query
+// that validation (CheckVars) accepts never compares with a variable
+// that nothing has bound.
+func TestPropAVariableThatValidationAcceptsIsAlwaysBound(t *testing.T) {
 	var unbound []string
 	defer query.SetUnboundHook(func(name string) { unbound = append(unbound, name) })()
 
@@ -412,10 +452,10 @@ func TestPropAcceptedVariablesAreBound(t *testing.T) {
 	})
 }
 
-// A variable stands for the value each left-side span has: the query
-// selects what it would with the variable written out as each of those
-// values in turn.
-func TestPropVariableIsItsValue(t *testing.T) {
+// "A variable binds to a value in the anchor. The check then uses that
+// value below the anchor." So the query selects what it would with the
+// variable written out as each value the anchor's spans have, in turn.
+func TestPropAVariableStandsForEachValueItsAnchorHas(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		w := drawWorld(t)
 		b := proptest.Bound(t)
@@ -462,7 +502,8 @@ func attrOf(attrs []domain.Attr, key string) (domain.Value, bool) {
 }
 
 // The share of queries with variables that CheckVars accepts and rejects:
-// both must turn up for TestPropAcceptedVariablesAreBound to mean anything.
+// both must turn up for TestPropAVariableThatValidationAcceptsIsAlwaysBound to
+// mean anything.
 func TestPropVariableGeneratorIsNotVacuous(t *testing.T) {
 	gen := rapid.Custom(func(t *rapid.T) query.Expr { return proptest.Query(t, proptest.Queries{Vars: true}) })
 	const n = 400

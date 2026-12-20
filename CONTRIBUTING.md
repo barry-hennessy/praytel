@@ -105,6 +105,10 @@ The documented rules that have a property test:
 | The anchor rule | PIPELINE.md, Checks | `check.TestPropACheckWhoseAnchorNeverMatchesFails` |
 | An incomplete trace or run never gives a pass | PIPELINE.md, Checks | `check.TestPropLosingDataNeverMakesACheckPass`, `check.TestPropARunWithoutItsEndNeverPasses` |
 | With checks: the child's code, else 4, else 3, else 0 | praytel(1), Exit status | `pipeline.TestPropAPlanOfChecksExitsAsItsWorstCheck` |
+| A variable that nothing binds is rejected | PIPELINE.md, Table tests | `query.TestPropAVariableThatValidationAcceptsIsAlwaysBound` |
+| A variable binds in the anchor and is used below it | PIPELINE.md, Table tests | `query.TestPropAVariableStandsForEachValueItsAnchorHas` |
+| `A ~> B` and `count(A) >= N` | praytel(1), Queries | `query.TestPropAfterSelectsFromTheRightSide`, `query.TestPropACountKeepsAllOfTheSelectionOrNone` |
+| A table has a row per selected span, sorted | praytel(1), Checks | `table.TestPropATableHasOneRowForEachSelectedSpan`, `table.TestPropATableDoesNotDependOnArrivalOrder` |
 | A query prints as text that parses back to it | praytel(1), Queries | `query.TestPropAQueryPrintsAsTextThatParsesBackToIt` |
 | The same run gives the same snapshot bytes | praytel(1), Snapshots | `tui.TestPropASnapshotDoesNotDependOnArrivalOrder` |
 | A snapshot prints only when nothing is missing, else exit 3 | praytel(1), Snapshots | `tui.TestPropASnapshotHasNoProblemsOnlyWhenNothingIsMissing`, `pipeline.TestPropASnapshotRunExitsThreeUnlessNothingIsMissing` |
