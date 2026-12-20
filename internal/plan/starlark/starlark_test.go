@@ -46,6 +46,18 @@ func TestFilesCompileToPlans(t *testing.T) {
 	}
 }
 
+// A script can be named by an absolute path, as "$PWD/checks.star" gives.
+func TestAbsoluteFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "plan.star")
+	if err := os.WriteFile(file, []byte("output(stream() | each | stdout)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := starlark.Compile([]string{file}, "testdata", io.Discard)
+	if err != nil || len(p.Outputs) != 1 {
+		t.Fatalf("%+v, %v", p, err)
+	}
+}
+
 func TestSnippets(t *testing.T) {
 	cases := map[string]struct {
 		src     []string

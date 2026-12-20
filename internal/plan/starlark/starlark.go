@@ -101,7 +101,12 @@ func (c *compiler) snippet(name, src string) error {
 }
 
 func (c *compiler) file(p string) error {
-	src, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(p)))
+	// Join would make an absolute path relative to dir.
+	file := filepath.FromSlash(p)
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(c.dir, file)
+	}
+	src, err := os.ReadFile(file)
 	if err != nil {
 		return fmt.Errorf("--execute %s: %w", p, err)
 	}
