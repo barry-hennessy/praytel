@@ -66,6 +66,9 @@ type View struct {
 
 	// touched holds the traces with events since they were last judged.
 	touched map[string]bool
+	// evicted holds the traces that were evicted. What arrives for one
+	// afterwards is only part of it.
+	evicted map[string]bool
 	// What the run lost: see Observe and Interrupt.
 	drained, shed, interrupted bool
 }
@@ -99,7 +102,7 @@ type judged struct {
 
 // New compiles a check.
 func New(spec plan.Check, format Format) (*View, error) {
-	v := &View{spec: spec, format: format, traces: map[string]*judged{}, touched: map[string]bool{}}
+	v := &View{spec: spec, format: format, traces: map[string]*judged{}, touched: map[string]bool{}, evicted: map[string]bool{}}
 	var err error
 	if v.sel, err = query.Parse(spec.Select); err != nil {
 		return nil, err
@@ -163,6 +166,7 @@ func (v *View) Observe(ev domain.Event, _ projection.Reader) {
 // evict records that the trace is gone. Its judgement stays if it covers
 // everything that arrived; otherwise the trace was never judged whole.
 func (v *View) evict(id string) {
+	v.evicted[id] = true
 	j := v.traces[id]
 	if j != nil && !v.touched[id] {
 		return
@@ -201,7 +205,10 @@ func (v *View) Render(r projection.Reader, _ view.Viewport) []string {
 
 func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 	rev := r.Revision(id)
-	if j := v.traces[id]; j != nil && j.revision == rev && rev != 0 {
+	if j := v.traces[id]; j != nil && j.revision == rev && rev != 0 && !v.touched[id] {
+		// Judged at this revision, and nothing has arrived since. (The
+		// revision alone does not say so: it starts again after an
+		// eviction.)
 		return
 	}
 	delete(v.touched, id)
@@ -210,7 +217,7 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 		j.anchors = append(j.anchors, len(query.Eval(a, t).Spans))
 	}
 	res := query.Eval(v.sel, t)
-	j.items = items(v.sel, res)
+	j.items = items(v.sel, res, t)
 
 	switch v.spec.Kind {
 	case plan.CheckNever:
@@ -241,15 +248,32 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 		// Missing data could hide a failure, or a span that would pass.
 		j.outcome = Incomplete
 	}
+	if v.evicted[id] {
+		// This is what arrived after the trace was evicted, not the trace.
+		// A failure seen before the eviction stands.
+		if old := v.traces[id]; old != nil && old.outcome == Fail && j.outcome != Fail {
+			return
+		}
+		v.lacks(j, reasonEvicted)
+	}
 	v.traces[id] = j
 }
 
-// items counts what a selection holds: logs for a log query, else spans.
-func items(e query.Expr, r query.Result) int {
+// items counts what a selection holds: logs for a log query, else spans
+// and the logs that are on none of those spans (a line printed outside any
+// span has no span to stand for it). So a selection has no items only when
+// it is empty, and never and the counts agree on that.
+func items(e query.Expr, r query.Result, t *query.Trace) int {
 	if k, ok := query.RecordLocal(e); ok && k == query.KindLog {
 		return len(r.Logs)
 	}
-	return len(r.Spans)
+	n := len(r.Spans)
+	for _, l := range t.Logs() {
+		if r.Logs[l.ID] && !r.Spans[l.SpanID] {
+			n++
+		}
+	}
+	return n
 }
 
 // below counts the items of res under the anchor span a: its descendant

@@ -278,3 +278,79 @@ func TestNDJSON(t *testing.T) {
 		t.Fatalf("run record %v", last)
 	}
 }
+
+// Cases the property tests found (prop_test.go), kept as plain tests.
+
+// What arrives for a trace after it was evicted is not the trace: it does
+// not earn a pass, and it does not undo a failure seen before.
+func TestLateEventsAfterEviction(t *testing.T) {
+	run := func(c plan.Check, judgeFirst bool) check.Outcome {
+		v, err := check.New(c, check.Text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := projection.New()
+		apply := func(ev domain.Event) { f.Apply(ev); v.Observe(ev, f) }
+		apply(domain.SpanUpserted{TraceID: "t", SpanID: "s", Name: "DROP", Status: domain.SpanStatusError})
+		if judgeFirst {
+			apply(domain.SpanClosed{TraceID: "t", SpanID: "s"})
+			v.Render(projection.OneTrace(f, "t"), view.Viewport{})
+		}
+		apply(domain.ForestEvicted{TraceID: "t"})
+		apply(domain.SpanClosed{TraceID: "t", SpanID: "s"}) // late: makes the span again, empty
+		apply(domain.DrainComplete{})
+		f.Finalize()
+		v.Finish(f)
+		return v.Outcome()
+	}
+	never := plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}
+	if got := run(never, false); got != check.Incomplete {
+		t.Fatalf("evicted before it was judged, then a late event: %s, want incomplete", got)
+	}
+	if got := run(never, true); got != check.Fail {
+		t.Fatalf("failed, evicted, then a late event: %s, want fail", got)
+	}
+}
+
+// A selection that holds only a log on no real span is not empty: never
+// fails on it, and so does a count of none.
+func TestCountsLogsOnNoSpan(t *testing.T) {
+	f := projection.New()
+	f.Apply(domain.SpanUpserted{TraceID: "run", SpanID: "proc", Name: "process", Synthetic: true})
+	f.Apply(domain.LogReceived{ID: "l1", TraceID: "run", SpanID: "proc", Body: "panic"})
+	sel := `log{} || span{ exists(span.n) }`
+	for name, c := range map[string]plan.Check{
+		"never":           {Kind: plan.CheckNever, Select: sel},
+		"count exactly 0": {Kind: plan.CheckCount, Select: sel, Count: &plan.Count{Op: "exactly", N: 0}},
+	} {
+		if v, lines := judge(t, c, f); v.Outcome() != check.Fail {
+			t.Fatalf("%s: %s\n%s", name, v.Outcome(), strings.Join(lines, "\n"))
+		}
+	}
+	if v, lines := judge(t, plan.Check{Kind: plan.CheckSome, Select: sel}, f); v.Outcome() != check.Pass {
+		t.Fatalf("some: %s\n%s", v.Outcome(), strings.Join(lines, "\n"))
+	}
+}
+
+// A trace's revision starts again after an eviction, so the same number
+// does not mean the same trace: what arrives afterwards is judged.
+func TestJudgesAgainAfterEviction(t *testing.T) {
+	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}, check.Text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := projection.New()
+	apply := func(ev domain.Event) { f.Apply(ev); v.Observe(ev, f) }
+	apply(domain.SpanUpserted{TraceID: "t", SpanID: "a", Name: "fine"})
+	apply(domain.SpanClosed{TraceID: "t", SpanID: "a"})
+	v.Render(projection.OneTrace(f, "t"), view.Viewport{}) // passes, at revision 2
+	apply(domain.ForestEvicted{TraceID: "t"})
+	apply(domain.SpanUpserted{TraceID: "t", SpanID: "b", Name: "DROP", Status: domain.SpanStatusError})
+	apply(domain.SpanClosed{TraceID: "t", SpanID: "b"}) // revision 2 again
+	apply(domain.DrainComplete{})
+	f.Finalize()
+	v.Finish(f)
+	if v.Outcome() != check.Fail {
+		t.Fatalf("outcome %s, want fail", v.Outcome())
+	}
+}
