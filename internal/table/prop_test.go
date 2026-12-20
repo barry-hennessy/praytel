@@ -14,42 +14,76 @@ import (
 )
 
 // These property tests state what the reference manual promises of a
-// table, and check it on generated runs and queries (see
-// internal/proptest).
+// table, and check it on generated runs and queries. Each is written as
+// proptest.Check(t, setup, test): the setup function above a test draws
+// its case, and the test runs the code and then checks the result.
 
-// anyColumns are one to four of the fields the generated spans have.
-func anyColumns(t *rapid.T) []string {
-	fields := []string{"span:name", "span:component", "span:status", "span:duration", "k", "n", "flag"}
-	return rapid.SliceOfNDistinct(rapid.SampledFrom(fields), 1, 4, rapid.ID[string]).Draw(t, "columns")
+// aTable is a table view of a query with some columns, and a run for it.
+type aTable struct {
+	query   query.Expr
+	columns []string
+	view    *table.View
+	run     proptest.Run
 }
 
-// theTable is the table of a run: its header, then its rows.
-func theTable(t *rapid.T, run proptest.Run, q query.Expr, columns []string) (header string, rows []string) {
-	v, err := table.New(query.Format(q), columns, false)
-	if err != nil {
-		t.Fatalf("table of %s with columns %v: %v", query.Format(q), columns, err)
+// aTableOfARunInTwoOrders adds the same run with its events in another
+// order.
+type aTableOfARunInTwoOrders struct {
+	aTable
+	sameRun proptest.Run
+}
+
+// aTableOf draws a query and one to four of the fields the generated
+// spans have as columns.
+func aTableOf(t *rapid.T, run proptest.Run) aTable {
+	fields := []string{"span:name", "span:component", "span:status", "span:duration", "k", "n", "flag"}
+	g := aTable{
+		query:   proptest.AnyQuery(t),
+		columns: rapid.SliceOfNDistinct(rapid.SampledFrom(fields), 1, 4, rapid.ID[string]).Draw(t, "columns"),
+		run:     run,
 	}
-	lines := v.Render(run.Forest(), view.Viewport{})
+	var err error
+	if g.view, err = table.New(query.Format(g.query), g.columns, false); err != nil {
+		t.Fatalf("table of %s with columns %v: %v", query.Format(g.query), g.columns, err)
+	}
+	return g
+}
+
+func anyTableOfAnyRun(t *rapid.T) aTable { return aTableOf(t, proptest.AnyRun(t)) }
+
+func anyTableOfACompleteRunInTwoOrders(t *rapid.T) aTableOfARunInTwoOrders {
+	run := proptest.CompleteRun(t)
+	return aTableOfARunInTwoOrders{aTable: aTableOf(t, run), sameRun: run.InAnotherOrder(t)}
+}
+
+// of is the table of a run: its header, then its rows.
+func (g aTable) of(run proptest.Run) (header string, rows []string) {
+	lines := g.view.Render(run.Forest(), view.Viewport{})
 	return lines[0], lines[1:]
+}
+
+// spansSelected counts the spans the table's query selects in the run.
+func (g aTable) spansSelected() int {
+	n := 0
+	for _, trace := range query.TracesOf(g.run.Forest()) {
+		n += len(query.Eval(g.query, trace).Spans)
+	}
+	return n
 }
 
 // "Rows are sorted, so a table can be a golden": the same run gives the
 // same table, whatever order its events arrived in.
 func TestPropATableDoesNotDependOnArrivalOrder(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.CompleteRun(t)
-		sameRun := run.InAnotherOrder(t)
-		q, columns := proptest.AnyQuery(t), anyColumns(t)
-
-		_, rows := theTable(t, run, q, columns)
-		_, sameRows := theTable(t, sameRun, q, columns)
+	proptest.Check(t, anyTableOfACompleteRunInTwoOrders, func(t *rapid.T, g aTableOfARunInTwoOrders) {
+		_, rows := g.of(g.run)
+		_, sameRows := g.of(g.sameRun)
 
 		if !slices.Equal(rows, sameRows) {
 			t.Fatalf("table of %s\none order:\n%s\nanother order:\n%s\nevents:\n%s\nin the other order:\n%s",
-				query.Format(q), strings.Join(rows, "\n"), strings.Join(sameRows, "\n"), run, sameRun)
+				query.Format(g.query), strings.Join(rows, "\n"), strings.Join(sameRows, "\n"), g.run, g.sameRun)
 		}
 		if !slices.IsSorted(rows) {
-			t.Fatalf("table of %s is not sorted:\n%s", query.Format(q), strings.Join(rows, "\n"))
+			t.Fatalf("table of %s is not sorted:\n%s", query.Format(g.query), strings.Join(rows, "\n"))
 		}
 	})
 }
@@ -57,26 +91,19 @@ func TestPropATableDoesNotDependOnArrivalOrder(t *testing.T) {
 // A table "writes one row per selected span, with the fields of its
 // columns: tab-separated under a header".
 func TestPropATableHasOneRowForEachSelectedSpan(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.AnyRun(t)
-		q, columns := proptest.AnyQuery(t), anyColumns(t)
+	proptest.Check(t, anyTableOfAnyRun, func(t *rapid.T, g aTable) {
+		header, rows := g.of(g.run)
 
-		header, rows := theTable(t, run, q, columns)
-
-		selected := 0
-		for _, trace := range query.TracesOf(run.Forest()) {
-			selected += len(query.Eval(q, trace).Spans)
-		}
-		if len(rows) != selected {
+		if selected := g.spansSelected(); len(rows) != selected {
 			t.Fatalf("%s selects %d spans, but the table has %d rows:\n%s\nevents:\n%s",
-				query.Format(q), selected, len(rows), strings.Join(rows, "\n"), run)
+				query.Format(g.query), selected, len(rows), strings.Join(rows, "\n"), g.run)
 		}
-		if header != strings.Join(columns, "\t") {
-			t.Fatalf("header %q for columns %v", header, columns)
+		if header != strings.Join(g.columns, "\t") {
+			t.Fatalf("header %q for columns %v", header, g.columns)
 		}
 		for _, row := range rows {
-			if cells := strings.Split(row, "\t"); len(cells) != len(columns) {
-				t.Fatalf("row %q has %d cells for %d columns", row, len(cells), len(columns))
+			if cells := strings.Split(row, "\t"); len(cells) != len(g.columns) {
+				t.Fatalf("row %q has %d cells for %d columns", row, len(cells), len(g.columns))
 			}
 		}
 	})

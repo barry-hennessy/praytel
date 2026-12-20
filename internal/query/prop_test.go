@@ -391,41 +391,54 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 
 // "A ~> B (B with an earlier sibling in A)": it selects from B only.
 func TestPropAfterSelectsFromTheRightSide(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		w := drawWorld(t)
-		a, b := proptest.AnyQuery(t), proptest.AnyQuery(t)
+	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
+		b := g.selects(g.b)
+		afterA := g.selects(query.After{Prev: g.a, Next: g.b})
 
-		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
-			B := selects(b)
-			after := selects(query.After{Prev: a, Next: b})
-			if !within(after, B) {
-				return "A ~> B has an item B lacks\nA ~> B: " + show(after) + "\nB: " + show(B)
+		for trace := range g.traces {
+			if !within(afterA[trace], b[trace]) {
+				g.broken(t, trace, "A ~> B has an item B lacks\nA ~> B: %s\nB: %s", show(afterA[trace]), show(b[trace]))
 			}
-			return ""
-		}, a, b)
+		}
 	})
+}
+
+// aRunAQueryAndACount is a run, a query A, and the N of count(A) >= N.
+type aRunAQueryAndACount struct {
+	aRunAndQueries
+	n int64
+}
+
+func anyRunQueryAndCount(t *rapid.T) aRunAQueryAndACount {
+	return aRunAQueryAndACount{aRunAndQueries: aRunAndAQuery(t), n: rapid.Int64Range(0, 3).Draw(t, "N")}
 }
 
 // "count(A) >= N keeps the items of A only if the trace has that many":
 // it selects all of A or nothing, and all of A when N is 0.
 func TestPropACountKeepsAllOfTheSelectionOrNone(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		w := drawWorld(t)
-		a := proptest.AnyQuery(t)
-		n := rapid.Int64Range(0, 3).Draw(t, "N")
+	proptest.Check(t, anyRunQueryAndCount, func(t *rapid.T, g aRunAQueryAndACount) {
+		a := g.selects(g.a)
+		counted := g.selects(query.Count{X: g.a, Op: query.Ge, N: g.n})
 
-		w.inEachTrace(t, func(selects func(query.Expr) query.Result) string {
-			A := selects(a)
-			counted := selects(query.Count{X: a, Op: query.Ge, N: n})
-			switch {
-			case !counted.Empty() && !same(counted, A):
-				return fmt.Sprintf("count(A) >= %d kept part of A\ncounted: %s\nA: %s", n, show(counted), show(A))
-			case n == 0 && !same(counted, A):
-				return "count(A) >= 0 is not A\ncounted: " + show(counted) + "\nA: " + show(A)
+		for trace := range g.traces {
+			if !counted[trace].Empty() && !same(counted[trace], a[trace]) {
+				g.broken(t, trace, "count(A) >= %d kept part of A\ncounted: %s\nA: %s", g.n, show(counted[trace]), show(a[trace]))
 			}
-			return ""
-		}, a)
+			if g.n == 0 && !same(counted[trace], a[trace]) {
+				g.broken(t, trace, "count(A) >= 0 is not A\ncounted: %s\nA: %s", show(counted[trace]), show(a[trace]))
+			}
+		}
 	})
+}
+
+// aRunAndAQueryWithVariablesThatValidationAccepts: the query A uses
+// variables, and CheckVars has no complaint about them.
+func aRunAndAQueryWithVariablesThatValidationAccepts(t *rapid.T) aRunAndQueries {
+	q := proptest.Query(t, proptest.Queries{Vars: true})
+	if query.CheckVars(q) != nil {
+		t.Skip("validation rejects the query: nothing to hold it to")
+	}
+	return aRunAndQueries{world: drawWorld(t), a: q}
 }
 
 // "Plan validation rejects a variable that nothing binds, because a
@@ -433,60 +446,73 @@ func TestPropACountKeepsAllOfTheSelectionOrNone(t *testing.T) {
 // that validation (CheckVars) accepts never compares with a variable
 // that nothing has bound.
 func TestPropAVariableThatValidationAcceptsIsAlwaysBound(t *testing.T) {
-	var unbound []string
-	defer query.SetUnboundHook(func(name string) { unbound = append(unbound, name) })()
+	var comparedUnbound []string
+	defer query.SetUnboundHook(func(name string) { comparedUnbound = append(comparedUnbound, name) })()
 
-	rapid.Check(t, func(t *rapid.T) {
-		w := drawWorld(t)
-		e := proptest.Query(t, proptest.Queries{Vars: true})
-		if query.CheckVars(e) != nil {
-			return // rejected: nothing to hold it to
-		}
-		for id, tr := range w.traces {
-			unbound = nil
-			query.Eval(e, tr)
-			if len(unbound) > 0 {
-				w.failf(t, "%s passes CheckVars, but in trace %s it compared with unbound %v", query.Format(e), id, unbound)
-			}
+	proptest.Check(t, aRunAndAQueryWithVariablesThatValidationAccepts, func(t *rapid.T, g aRunAndQueries) {
+		comparedUnbound = nil
+		g.selects(g.a)
+
+		if len(comparedUnbound) > 0 {
+			t.Fatalf("%s passes validation, but evaluating it compared with unbound %v\nevents:\n%s",
+				query.Format(g.a), comparedUnbound, proptest.Describe(g.events))
 		}
 	})
+}
+
+// aRunAndABoundVariable is a run and a query whose anchor binds a
+// variable that the other side uses: span{ n = $x } >> span{ k = $x * 2 }.
+type aRunAndABoundVariable struct {
+	aRunAndQueries // A is the query
+	bound          proptest.BoundQuery
+}
+
+func anyRunAndBoundVariable(t *rapid.T) aRunAndABoundVariable {
+	b := proptest.Bound(t)
+	if err := query.Check(b.Expr); err != nil {
+		t.Fatal(err)
+	}
+	if err := query.CheckVars(b.Expr); err != nil {
+		t.Fatalf("%s: %v", query.Format(b.Expr), err)
+	}
+	return aRunAndABoundVariable{aRunAndQueries: aRunAndQueries{world: drawWorld(t), a: b.Expr}, bound: b}
+}
+
+// writtenOut evaluates the query once for each value the variable's field
+// has on a span of the trace, with the variable written out as that
+// value, and joins the results: trace → result.
+func (g aRunAndABoundVariable) writtenOut() map[string]query.Result {
+	out := map[string]query.Result{}
+	for id, tr := range g.traces {
+		joined := query.Result{Spans: map[string]bool{}, Logs: map[string]bool{}}
+		seen := map[string]bool{}
+		for _, sp := range g.spans(id) {
+			v, ok := attrOf(sp.Attributes, g.bound.Field.Name)
+			if key := v.Kind().String() + ":" + v.String(); !ok || seen[key] {
+				continue
+			} else {
+				seen[key] = true
+			}
+			b := g.bound
+			one := proptest.Relate(b.Rel, proptest.WithValue(b.Anchor, b.Var, v), proptest.WithValue(b.Kid, b.Var, v))
+			joined = union(joined, query.Eval(one, tr))
+		}
+		out[id] = joined
+	}
+	return out
 }
 
 // "A variable binds to a value in the anchor. The check then uses that
 // value below the anchor." So the query selects what it would with the
 // variable written out as each value the anchor's spans have, in turn.
 func TestPropAVariableStandsForEachValueItsAnchorHas(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		w := drawWorld(t)
-		b := proptest.Bound(t)
-		if err := query.Check(b.Expr); err != nil {
-			t.Fatal(err)
-		}
-		if err := query.CheckVars(b.Expr); err != nil {
-			t.Fatalf("%s: %v", query.Format(b.Expr), err)
-		}
-		for id, tr := range w.traces {
-			got := query.Eval(b.Expr, tr)
+	proptest.Check(t, anyRunAndBoundVariable, func(t *rapid.T, g aRunAndABoundVariable) {
+		withTheVariable := g.selects(g.a)
+		writtenOut := g.writtenOut()
 
-			want := query.Result{Spans: map[string]bool{}, Logs: map[string]bool{}}
-			seen := map[string]bool{}
-			var written []string
-			for _, sp := range w.spans(id) {
-				v, ok := attrOf(sp.Attributes, b.Field.Name)
-				if key := v.Kind().String() + ":" + v.String(); !ok || seen[key] {
-					continue
-				} else {
-					seen[key] = true
-				}
-				one := proptest.Relate(b.Rel, proptest.WithValue(b.Anchor, b.Var, v), proptest.WithValue(b.Kid, b.Var, v))
-				written = append(written, query.Format(one))
-				r := query.Eval(one, tr)
-				maps.Copy(want.Spans, r.Spans)
-				maps.Copy(want.Logs, r.Logs)
-			}
-			if !maps.Equal(got.Spans, want.Spans) || !maps.Equal(got.Logs, want.Logs) {
-				w.failf(t, "%s in trace %s selects spans [%s] logs [%s]\nwritten out it selects spans [%s] logs [%s]:\n  %s",
-					query.Format(b.Expr), id, ids(got.Spans), ids(got.Logs), ids(want.Spans), ids(want.Logs), strings.Join(written, "\n  "))
+		for trace := range g.traces {
+			if !same(withTheVariable[trace], writtenOut[trace]) {
+				g.broken(t, trace, "with the variable: %s\nwritten out as each value: %s", show(withTheVariable[trace]), show(writtenOut[trace]))
 			}
 		}
 	})
