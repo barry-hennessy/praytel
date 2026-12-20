@@ -18,8 +18,10 @@ import (
 )
 
 // These property tests state the rules under "Checks" in
-// design/PIPELINE.md and check them on generated runs and queries (see
-// internal/proptest).
+// design/PIPELINE.md and check them on generated runs and queries. Each
+// is written as proptest.Check(t, setup, test): the setup function above a
+// test draws its case, and the test runs the code and then checks the
+// result.
 
 // anyCheck is a never, some or every check of any query.
 func anyCheck(t *rapid.T) plan.Check {
@@ -65,19 +67,20 @@ type verdict struct {
 }
 
 // judgeRun runs a check over the events as the driver does: the check sees
-// each event after the projection, and whenever settle says so it judges
-// the traces that have settled by then. At the end it judges the rest.
-func judgeRun(t *rapid.T, c plan.Check, evs []domain.Event, settle func() bool) verdict {
+// each event after the projection, and after each event that judgeAfter
+// marks it judges the traces that have settled by then. At the end it
+// judges the rest.
+func judgeRun(t *rapid.T, c plan.Check, evs []domain.Event, judgeAfter []bool) verdict {
 	v, err := check.New(c, check.Text)
 	if err != nil {
 		t.Fatalf("%s: %v", describe(c), err)
 	}
 	f := projection.New()
 	f.SetNow(proptest.T0)
-	for _, ev := range evs {
+	for i, ev := range evs {
 		f.Apply(ev)
 		v.Observe(ev, f)
-		if settle() {
+		if judgeAfter[i] {
 			for _, id := range f.Settle(0) {
 				v.Render(projection.OneTrace(f, id), view.Viewport{})
 			}
@@ -90,10 +93,38 @@ func judgeRun(t *rapid.T, c plan.Check, evs []domain.Event, settle func() bool) 
 
 // When a check judges, for judgeRun: only at the end of the run, or also as
 // traces settle, after about one event in three.
-func onlyAtTheEnd() bool { return false }
+func onlyAtTheEnd(evs []domain.Event) []bool { return make([]bool, len(evs)) }
 
-func asTracesSettle(t *rapid.T) func() bool {
-	return func() bool { return rapid.IntRange(0, 2).Draw(t, "settle now") == 0 }
+func asTracesSettle(t *rapid.T, evs []domain.Event) []bool {
+	after := make([]bool, len(evs))
+	for i := range after {
+		after[i] = rapid.IntRange(0, 2).Draw(t, "judge the settled traces now") == 0
+	}
+	return after
+}
+
+// aCheckOfARun is the setup of most tests here: a check, the events of a
+// run, and when the check judges the traces that have settled.
+type aCheckOfARun struct {
+	check      plan.Check
+	events     []domain.Event
+	judgeAfter []bool
+}
+
+// aCheckOfARunInTwoOrders adds the same run with its events in another
+// order.
+type aCheckOfARunInTwoOrders struct {
+	aCheckOfARun
+	run, sameRun proptest.Run
+}
+
+func anyCheckOfAnyRunInTwoOrders(t *rapid.T) aCheckOfARunInTwoOrders {
+	run := proptest.AnyRun(t)
+	return aCheckOfARunInTwoOrders{
+		aCheckOfARun: aCheckOfARun{check: anyCheck(t), events: run.Events, judgeAfter: asTracesSettle(t, run.Events)},
+		run:          run,
+		sameRun:      run.InAnotherOrder(t),
+	}
 }
 
 // "every, some and the counts make a decision only when the trace is
@@ -101,57 +132,62 @@ func asTracesSettle(t *rapid.T) func() bool {
 // the report must not depend on when traces were judged, nor on the order
 // their events arrived in.
 func TestPropAReportDoesNotDependOnWhenTracesWereJudged(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.AnyRun(t)
-		sameRun := run.InAnotherOrder(t)
-		c := anyCheck(t)
-
-		atTheEnd := judgeRun(t, c, run.Events, onlyAtTheEnd)
-		asSettled := judgeRun(t, c, run.Events, asTracesSettle(t))
-		otherOrder := judgeRun(t, c, sameRun.Events, onlyAtTheEnd)
+	proptest.Check(t, anyCheckOfAnyRunInTwoOrders, func(t *rapid.T, g aCheckOfARunInTwoOrders) {
+		atTheEnd := judgeRun(t, g.check, g.run.Events, onlyAtTheEnd(g.run.Events))
+		asSettled := judgeRun(t, g.check, g.run.Events, g.judgeAfter)
+		otherOrder := judgeRun(t, g.check, g.sameRun.Events, onlyAtTheEnd(g.sameRun.Events))
 
 		if atTheEnd.report != asSettled.report {
 			t.Fatalf("%s\njudged at the end:\n%s\njudged as traces settled:\n%s\nevents:\n%s",
-				describe(c), atTheEnd.report, asSettled.report, run)
+				describe(g.check), atTheEnd.report, asSettled.report, g.run)
 		}
 		if atTheEnd.report != otherOrder.report {
 			t.Fatalf("%s\none order:\n%s\nanother order:\n%s\nevents:\n%s\nin the other order:\n%s",
-				describe(c), atTheEnd.report, otherOrder.report, run, sameRun)
+				describe(g.check), atTheEnd.report, otherOrder.report, g.run, g.sameRun)
 		}
 	})
 }
 
-// spansOfLogsUndecided skips a query whose logs and spans the open
-// question covers: !log{…} selects spans and no logs, and log{A} & log{B}
-// selects each span that has a log of A and a log of B even when no log
-// is both. never then sees items where the counts see none. See
-// TestPropAQueryOneLogDecidesSelectsTheSameLogsEitherWay in
-// internal/query; drop this when that is decided.
-func spansOfLogsUndecided(t *rapid.T, q query.Expr) {
+// aQueryOfACompleteRun is a query and a run with nothing missing.
+type aQueryOfACompleteRun struct {
+	query query.Expr
+	run   proptest.Run
+}
+
+func anyQueryOfACompleteRun(t *rapid.T) aQueryOfACompleteRun {
+	q := proptest.AnyQuery(t)
 	if proptest.NegatesLogs(q) || proptest.IntersectsLogs(q) {
+		// Open question: which spans a query of logs selects. !log{…}
+		// selects spans and no logs, and log{A} & log{B} selects each
+		// span that has a log of A and a log of B even when no log is
+		// both. never then sees items where the counts see none. See
+		// TestPropAQueryOneLogDecidesSelectsTheSameLogsEitherWay in
+		// internal/query; drop this when that is decided.
 		t.Skip("the spans of a log query: semantics not decided")
 	}
+	return aQueryOfACompleteRun{query: q, run: proptest.CompleteRun(t)}
+}
+
+// outcomeOf is the outcome of a check of the run, judged at the end.
+func (g aQueryOfACompleteRun) outcomeOf(t *rapid.T, c plan.Check) check.Outcome {
+	return judgeRun(t, c, g.run.Events, onlyAtTheEnd(g.run.Events)).outcome
 }
 
 // "never(s): No item matches s." and "some(s): At least one item in the
 // run matches s." On a run with nothing missing, exactly one of the two
 // passes. (A query with an anchor can fail both; see the anchor rule.)
 func TestPropOnACompleteRunExactlyOneOfNeverAndSomePasses(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.CompleteRun(t)
-		q := proptest.AnyQuery(t)
-		spansOfLogsUndecided(t, q)
-
-		neverQ := judgeRun(t, never(q), run.Events, onlyAtTheEnd).outcome
-		someQ := judgeRun(t, some(q), run.Events, onlyAtTheEnd).outcome
+	proptest.Check(t, anyQueryOfACompleteRun, func(t *rapid.T, g aQueryOfACompleteRun) {
+		neverQ := g.outcomeOf(t, never(g.query))
+		someQ := g.outcomeOf(t, some(g.query))
 
 		switch {
 		case neverQ == check.Incomplete || someQ == check.Incomplete:
-			t.Fatalf("%s: never is %s and some is %s on a run with nothing missing\nevents:\n%s", query.Format(q), neverQ, someQ, run)
+			t.Fatalf("%s: never is %s and some is %s on a run with nothing missing\nevents:\n%s", query.Format(g.query), neverQ, someQ, g.run)
 		case neverQ == check.Pass && someQ == check.Pass:
-			t.Fatalf("%s: never and some both pass\nevents:\n%s", query.Format(q), run)
-		case neverQ == check.Fail && someQ == check.Fail && len(check.Anchors(q)) == 0:
-			t.Fatalf("%s: never and some both fail\nevents:\n%s", query.Format(q), run)
+			t.Fatalf("%s: never and some both pass\nevents:\n%s", query.Format(g.query), g.run)
+		case neverQ == check.Fail && someQ == check.Fail && len(check.Anchors(g.query)) == 0:
+			t.Fatalf("%s: never and some both fail\nevents:\n%s", query.Format(g.query), g.run)
 		}
 	})
 }
@@ -160,54 +196,31 @@ func TestPropOnACompleteRunExactlyOneOfNeverAndSomePasses(t *testing.T) {
 // the items never and some look at: exactly(0, s) is never(s), and
 // at_least(1, s) is some(s).
 func TestPropACountAgreesWithNeverAndSome(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.CompleteRun(t)
-		q := proptest.AnyQuery(t)
-		spansOfLogsUndecided(t, q)
-
-		neverQ := judgeRun(t, never(q), run.Events, onlyAtTheEnd).outcome
-		exactlyNone := judgeRun(t, count("exactly", 0, q), run.Events, onlyAtTheEnd).outcome
-		someQ := judgeRun(t, some(q), run.Events, onlyAtTheEnd).outcome
-		atLeastOne := judgeRun(t, count("at_least", 1, q), run.Events, onlyAtTheEnd).outcome
+	proptest.Check(t, anyQueryOfACompleteRun, func(t *rapid.T, g aQueryOfACompleteRun) {
+		neverQ := g.outcomeOf(t, never(g.query))
+		exactlyNone := g.outcomeOf(t, count("exactly", 0, g.query))
+		someQ := g.outcomeOf(t, some(g.query))
+		atLeastOne := g.outcomeOf(t, count("at_least", 1, g.query))
 
 		if neverQ != exactlyNone {
-			t.Fatalf("%s: never is %s, exactly 0 is %s\nevents:\n%s", query.Format(q), neverQ, exactlyNone, run)
+			t.Fatalf("%s: never is %s, exactly 0 is %s\nevents:\n%s", query.Format(g.query), neverQ, exactlyNone, g.run)
 		}
 		if someQ != atLeastOne {
-			t.Fatalf("%s: some is %s, at least 1 is %s\nevents:\n%s", query.Format(q), someQ, atLeastOne, run)
+			t.Fatalf("%s: some is %s, at least 1 is %s\nevents:\n%s", query.Format(g.query), someQ, atLeastOne, g.run)
 		}
 	})
 }
 
-// "The anchor rule: Each anchor of a check must match at least one time
-// in the run. If an anchor never matches, the check fails with the
-// message 'check never exercised'." And only then: the message never
-// appears when every anchor matched.
-func TestPropACheckWhoseAnchorNeverMatchesFails(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.CompleteRun(t)
-		c := anyCheck(t)
-
-		got := judgeRun(t, c, run.Events, asTracesSettle(t))
-
-		anchorNeverMatched := false
-		for _, anchor := range anchorsOf(t, c) {
-			matches := 0
-			for _, trace := range query.TracesOf(run.Forest()) {
-				matches += len(query.Eval(anchor, trace).Spans)
-			}
-			anchorNeverMatched = anchorNeverMatched || matches == 0
-		}
-		saysSo := strings.Contains(got.report, "check never exercised")
-		if anchorNeverMatched != saysSo || (anchorNeverMatched && got.outcome != check.Fail) {
-			t.Fatalf("%s is %s; an anchor never matched: %t\n%s\nevents:\n%s", describe(c), got.outcome, anchorNeverMatched, got.report, run)
-		}
-	})
+// aCheckWithAnchors is a check of a complete run, and its anchors: the
+// selections that set its scope. Those are the first argument of every,
+// and the left side of each > and >> in its queries.
+type aCheckWithAnchors struct {
+	aCheckOfARun
+	run     proptest.Run
+	anchors []query.Expr
 }
 
-// anchorsOf are the selections that set the scope of a check: the first
-// argument of every, and the left side of each > and >> in its queries.
-func anchorsOf(t *rapid.T, c plan.Check) []query.Expr {
+func anyCheckOfACompleteRunAndItsAnchors(t *rapid.T) aCheckWithAnchors {
 	parse := func(text string) query.Expr {
 		q, err := query.Parse(text)
 		if err != nil {
@@ -215,12 +228,58 @@ func anchorsOf(t *rapid.T, c plan.Check) []query.Expr {
 		}
 		return q
 	}
+	run, c := proptest.CompleteRun(t), anyCheck(t)
 	anchors := check.Anchors(parse(c.Select))
 	if c.Kind == plan.CheckEvery {
 		anchors = append(anchors, parse(c.Anchor))
 		anchors = append(anchors, check.Anchors(parse(c.Anchor))...)
 	}
-	return anchors
+	return aCheckWithAnchors{
+		aCheckOfARun: aCheckOfARun{check: c, events: run.Events, judgeAfter: asTracesSettle(t, run.Events)},
+		run:          run,
+		anchors:      anchors,
+	}
+}
+
+// anAnchorNeverMatches reports whether some anchor selects no span in any
+// trace of the run.
+func (g aCheckWithAnchors) anAnchorNeverMatches() bool {
+	for _, anchor := range g.anchors {
+		matches := 0
+		for _, trace := range query.TracesOf(g.run.Forest()) {
+			matches += len(query.Eval(anchor, trace).Spans)
+		}
+		if matches == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// "The anchor rule: Each anchor of a check must match at least one time
+// in the run. If an anchor never matches, the check fails with the
+// message 'check never exercised'." And only then: the message never
+// appears when every anchor matched.
+func TestPropACheckWhoseAnchorNeverMatchesFails(t *testing.T) {
+	proptest.Check(t, anyCheckOfACompleteRunAndItsAnchors, func(t *rapid.T, g aCheckWithAnchors) {
+		got := judgeRun(t, g.check, g.events, g.judgeAfter)
+		saysNeverExercised := strings.Contains(got.report, "check never exercised")
+
+		anAnchorNeverMatches := g.anAnchorNeverMatches()
+		if saysNeverExercised != anAnchorNeverMatches {
+			t.Fatalf("%s: an anchor never matches is %t, but the report is\n%s\nevents:\n%s", describe(g.check), anAnchorNeverMatches, got.report, g.run)
+		}
+		if anAnchorNeverMatches && got.outcome != check.Fail {
+			t.Fatalf("%s is %s though an anchor never matches\n%s\nevents:\n%s", describe(g.check), got.outcome, got.report, g.run)
+		}
+	})
+}
+
+// aCheckOfARunWithLosses is a check, a complete run, and the same run
+// with data lost on the way.
+type aCheckOfARunWithLosses struct {
+	aCheckOfARun // of the run with losses
+	whole        proptest.Run
 }
 
 // withLosses is the run with data lost on the way: often a whole trace
@@ -257,39 +316,49 @@ func withLosses(t *rapid.T, run proptest.Run) []domain.Event {
 	return lossy
 }
 
+func anyCheckOfACompleteRunWithLosses(t *rapid.T) aCheckOfARunWithLosses {
+	whole := proptest.CompleteRun(t)
+	lossy := withLosses(t, whole)
+	return aCheckOfARunWithLosses{
+		aCheckOfARun: aCheckOfARun{check: anyCheck(t), events: lossy, judgeAfter: asTracesSettle(t, lossy)},
+		whole:        whole,
+	}
+}
+
 // "An incomplete trace never gives a pass. A trace that was evicted
 // before its last revision was judged is incomplete. The whole run is
 // incomplete if telemetry was shed." So losing data can never turn a
 // check that does not pass into one that does.
 func TestPropLosingDataNeverMakesACheckPass(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.CompleteRun(t)
-		c := anyCheck(t)
-		lossy := withLosses(t, run)
-
-		whole := judgeRun(t, c, run.Events, onlyAtTheEnd)
-		withLoss := judgeRun(t, c, lossy, asTracesSettle(t))
+	proptest.Check(t, anyCheckOfACompleteRunWithLosses, func(t *rapid.T, g aCheckOfARunWithLosses) {
+		whole := judgeRun(t, g.check, g.whole.Events, onlyAtTheEnd(g.whole.Events))
+		withLoss := judgeRun(t, g.check, g.events, g.judgeAfter)
 
 		if withLoss.outcome == check.Pass && whole.outcome != check.Pass {
 			t.Fatalf("%s passes with data lost, but is %s on the whole run\n%s\nevents:\n%s",
-				describe(c), whole.outcome, withLoss.report, proptest.Describe(lossy))
+				describe(g.check), whole.outcome, withLoss.report, proptest.Describe(g.events))
 		}
 	})
 }
 
-// "The whole run is incomplete if ... the drain did not complete." A run
-// that stops at any point before its end never passes a check.
-func TestPropARunWithoutItsEndNeverPasses(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		run := proptest.AnyRun(t)
-		c := anyCheck(t)
-		stop := rapid.IntRange(0, len(run.Events)-1).Draw(t, "stop before event")
+// anyCheckOfARunWithoutItsEnd is a check and a run that stops at any
+// point before its end, so the drain never completes.
+func anyCheckOfARunWithoutItsEnd(t *rapid.T) aCheckOfARun {
+	run := proptest.AnyRun(t)
+	stop := rapid.IntRange(0, len(run.Events)-1).Draw(t, "stop before event")
+	cut := run.Events[:stop]
+	return aCheckOfARun{check: anyCheck(t), events: cut, judgeAfter: asTracesSettle(t, cut)}
+}
 
-		got := judgeRun(t, c, run.Events[:stop], asTracesSettle(t))
+// "The whole run is incomplete if ... the drain did not complete." A run
+// that stops before its end never passes a check.
+func TestPropARunWithoutItsEndNeverPasses(t *testing.T) {
+	proptest.Check(t, anyCheckOfARunWithoutItsEnd, func(t *rapid.T, g aCheckOfARun) {
+		got := judgeRun(t, g.check, g.events, g.judgeAfter)
 
 		if got.outcome == check.Pass {
-			t.Fatalf("%s passes a run that stopped after %d of %d events\n%s\nevents:\n%s",
-				describe(c), stop, len(run.Events), got.report, proptest.Describe(run.Events[:stop]))
+			t.Fatalf("%s passes a run that stopped before its end\n%s\nevents:\n%s",
+				describe(g.check), got.report, proptest.Describe(g.events))
 		}
 	})
 }

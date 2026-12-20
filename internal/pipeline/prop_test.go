@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -144,43 +145,56 @@ func aCheck(c plan.Check) plan.Output {
 	}
 }
 
-func anyChecks(t *rapid.T) []plan.Output {
+// aPlanOfChecks is a run, and a plan of one to four checks of it.
+type aPlanOfChecks struct {
+	run    proptest.Run
+	checks []plan.Output
+}
+
+func anyPlanOfChecks(t *rapid.T) aPlanOfChecks {
+	g := aPlanOfChecks{run: proptest.AnyRun(t)}
 	n := rapid.IntRange(1, 4).Draw(t, "checks")
-	var checks []plan.Output
 	for i := range n {
-		checks = append(checks, aCheck(plan.Check{
+		g.checks = append(g.checks, aCheck(plan.Check{
 			Kind:   rapid.SampledFrom([]string{plan.CheckNever, plan.CheckSome}).Draw(t, "check"),
 			Name:   "check " + strconv.Itoa(i+1),
 			Select: query.Format(proptest.AnyQuery(t)),
 		}))
 	}
-	return checks
+	return g
+}
+
+// The exit codes of a run whose child exits 0, from the best to the worst.
+const (
+	allPass       = 0
+	oneIncomplete = plan.IncompleteExit // 3
+	oneFails      = 4
+)
+
+func worst(codes []int) int {
+	switch {
+	case slices.Contains(codes, oneFails):
+		return oneFails
+	case slices.Contains(codes, oneIncomplete):
+		return oneIncomplete
+	}
+	return allPass
 }
 
 // "If the child exits non-zero its code wins; otherwise praytel exits 4
 // if a check fails, 3 if one is incomplete, and 0 if all pass." So a plan
 // of several checks exits as the worst of them would alone.
 func TestPropAPlanOfChecksExitsAsItsWorstCheck(t *testing.T) {
-	const pass, incomplete, fail = 0, 3, 4
-
-	rapid.Check(t, func(rt *rapid.T) {
-		run := proptest.AnyRun(rt)
-		checks := anyChecks(rt)
-
-		together := drive(t, plan.Plan{Outputs: checks}, run.Events, 0, context.Background()).code
-
-		worst := pass
-		for _, c := range checks {
-			switch alone := drive(t, plan.Plan{Outputs: []plan.Output{c}}, run.Events, 0, context.Background()).code; {
-			case alone == fail:
-				worst = fail
-			case alone == incomplete && worst == pass:
-				worst = incomplete
-			}
+	proptest.Check(t, anyPlanOfChecks, func(rt *rapid.T, g aPlanOfChecks) {
+		together := drive(t, plan.Plan{Outputs: g.checks}, g.run.Events, 0, context.Background()).code
+		var alone []int
+		for _, c := range g.checks {
+			alone = append(alone, drive(t, plan.Plan{Outputs: []plan.Output{c}}, g.run.Events, 0, context.Background()).code)
 		}
-		if together != worst {
-			rt.Fatalf("the plan exits %d, its worst check alone exits %d\nplan: %s\nevents:\n%s",
-				together, worst, plan.Plan{Outputs: checks}.Explain(), run)
+
+		if together != worst(alone) {
+			rt.Fatalf("the plan exits %d, but its checks alone exit %v\nplan: %s\nevents:\n%s",
+				together, alone, plan.Plan{Outputs: g.checks}.Explain(), g.run)
 		}
 	})
 }
