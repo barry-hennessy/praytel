@@ -8,6 +8,7 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/attrspec"
 	"github.com/barry-hennessy/praytel/internal/domain"
+	"github.com/barry-hennessy/praytel/internal/query"
 	"github.com/barry-hennessy/praytel/internal/stage"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -123,6 +124,15 @@ var paneStages = []struct {
 	stages []stage.Stage
 }{
 	{"attrs", []stage.Stage{stage.Attrs(attrspec.All())}},
+	{"where", []stage.Stage{stage.Where(mustQuery(`span{ span:name = "op0" }`))}},
+}
+
+func mustQuery(src string) query.Expr {
+	e, err := query.Parse(src)
+	if err != nil {
+		panic(err)
+	}
+	return e
 }
 
 // BenchmarkPaneTreeLayout is laying out the tree of a pane that reads the
