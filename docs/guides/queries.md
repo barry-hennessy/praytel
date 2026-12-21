@@ -70,7 +70,7 @@ script or a pull request:
 
 ```sh
 praytel --tui -- shop                     # then type the query after :
-praytel -e 'where(span(service = "payments", status = "error")) \
+praytel -e 'where(path(span(service = "payments", status = "error"))) \
              | snapshot("tree") | final | stdout' -- shop
 ```
 
@@ -82,9 +82,11 @@ praytel -e 'where(span(service = "payments", status = "error")) \
 ┃    card.type │ gift
 ```
 
-`where` keeps each selected span **in place**: with its ancestors and
-descendants, so you still see where in the trace it sits. The `context`
-setting changes how much it keeps; see "Keep a golden of part of a run" below.
+`where(s)` keeps the spans in `s` and nothing else. `path(s)` is a **lens**:
+it widens a selection to each match with its ancestors and descendants, so you
+still see where in the trace a match sits. The TUI prompt wraps what you type
+in `path(...)` for you. See "Keep a golden of part of a run" below for other
+lenses and how to write your own.
 
 ## What a query can test
 
@@ -204,32 +206,42 @@ names, matcher names and the attribute keys in the run.
 
 A golden of a whole run is in [Keep a golden of your tests'
 traces](golden-traces.md). To golden only the work between two spans, select
-the range with `between(...)` and tell `where` to add no context, so a new span
-on either side does not change the file:
+the range with `between(...)`. `where` keeps only what you select, so a new
+span on either side does not change the file:
 
 ```python
 decode = span(name = "Handler.Decode")
 encode = span(name = "Handler.Encode")
 
 output(
-    where(between(decode, encode), context = "none")
+    where(between(decode, encode))
     | snapshot(sections = ["tree"])
     | final
     | file("testdata/handler.golden"),
 )
 ```
 
-The `context` setting of `where`:
+A lens is a function from a selection to a wider selection. praytel has these:
 
-| Value | The lens shows |
+| Lens | Keeps |
 |---|---|
-| `"path"` | Each match, its ancestors and descendants. The default and the current behaviour. |
-| `"subtree"` | Each match and its descendants. |
-| `"none"` | Each match only. |
+| `path(m)` | Each match, its ancestors and descendants. |
+| `within(m)` | Each match and its descendants. |
+| (none) | Each match only. |
 
-With `"subtree"` or `"none"` a kept span can have a parent the lens removed;
-the tree view writes `…` on that line and joins it to the nearest kept
-ancestor. Thus a new span between two kept spans adds no line to the golden.
+A lens is ordinary Starlark, so you can write your own from the structure
+operators and `load()` it wherever you need it:
+
+```python
+def with_callers(m):
+    return m | span() << m          # each match and its ancestors
+
+output(where(with_callers(span(status = "error"))) | tree() | final | stdout)
+```
+
+A kept span can have a parent that is not selected; the tree view writes `…`
+on that line and joins it to the nearest kept ancestor. Thus a new span between
+two kept spans adds no line to the golden.
 
 ## Where else queries go
 
