@@ -122,15 +122,26 @@ additions close the gap.
 | Addition | Example | Query tree |
 |---|---|---|
 | `exists()` | `span(attrs = {"http.route": exists()})` | `Exists` |
-| `ne(v)` | `span(status = ne("ok"))` | `Cmp` with `Ne` |
 | `gt(v)`, `ge(v)`, `lt(v)`, `le(v)` | `span(attrs = {"http.status_code": ge(500)})` | `Cmp` with `Gt`, `Ge`, `Lt`, `Le` |
-| `not_match(re)` | `log(body = not_match("^DEBUG"))` | `Cmp` with `NRe` |
+| `eq(v)` | `span(attrs = {"cache.hit": eq(True)})` | `Cmp` with `Eq` |
+| `~m`, for each matcher `m` | `log(body = ~match("^DEBUG"))`, `span(status = ~eq("ok"))` | `PNot` of the tree of `m` |
 | `resource = {...}` | `span(resource = {"host.name": "web-1"})` | `Cmp` with scope `resource` |
 | `count(s, at_least =, at_most =, exactly =)` | `count(span(name = "retry"), at_least = 4)` | `Count` |
 
 Starlark does not let a type change the meaning of `==`, `<` or `>=`. A
 comparison in Starlark must give a boolean. Thus a count is a function with
 keyword arguments, not `count(s) >= 4`.
+
+`~` is the only negation of a matcher. There is no `ne` and no `not_match`.
+`~m` matches each record that `m` does not match. Thus `~m` also matches a
+record that does not have the field. To get "the field is there and is not
+`v`", add `exists()`:
+`span(attrs = {"k": ~eq("v")}) & span(attrs = {"k": exists()})`.
+
+`span(...)` and `log(...)` refuse a boolean as a value. `not match("x")` is
+a boolean in Starlark, so a bare boolean is almost always this error. The
+message names `~`. To compare a boolean attribute, use `eq(True)` or
+`eq(False)`.
 
 ### Structure
 
@@ -324,6 +335,13 @@ S5 needs S1 only.
 - **D2. No check that is a Starlark function now.** We add one only when a
   real check cannot use the builders. This agrees with "Items that we do not
   do now" of [Pipeline](PIPELINE.md).
+
+- **D3. `~` is the only negation of a matcher.** `~m` operates on each
+  matcher. There is no `ne` and no `not_match`. `!` is not Starlark, and
+  `not` cannot give a matcher.
+- **D4. A selector refuses a bare boolean.** `span(...)` and `log(...)`
+  give an error for a boolean value. Use `eq(True)` or `eq(False)` for a
+  boolean attribute.
 
 Two decisions about the pipeline came from the review of this design. They
 are in [Pipeline](PIPELINE.md) and in the

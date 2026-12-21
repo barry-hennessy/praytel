@@ -96,14 +96,15 @@ keywords:
 | `span(...)` | `name`, `service`, `component`, `kind`, `status`, `resource = {...}`, `attrs = {...}` |
 | `log(...)` | `body`, `source`, `severity`, `attrs = {...}` |
 
-A value is a literal (a string, number or bool) or a **matcher**:
+A value is a literal (a string or a number) or a **matcher**:
 
 | Matcher | Holds when |
 |---|---|
-| `match("RE")`, `not_match("RE")` | an anchored regular expression matches / does not |
+| `match("RE")` | an anchored regular expression matches |
 | `glob("GLOB")` | a glob matches |
 | `contains("TEXT")` | the text contains the value |
-| `ne(v)` | not equal to `v`, same type |
+| `eq(v)` | equal to `v`; the form for a bool: `eq(True)` |
+| `~m` | the matcher `m` does not hold: `~match("RE")`, `~eq(v)`, `~exists()` |
 | `gt(v)`, `ge(v)`, `lt(v)`, `le(v)` | ordered (numbers, durations) |
 | `exists()` | the field is present, any value |
 | `longer_than("200ms")`, `shorter_than("1s")` | span duration |
@@ -112,12 +113,18 @@ A value is a literal (a string, number or bool) or a **matcher**:
 So a span in `payments` whose status is not `ok`, and that has a `card.type`:
 
 ```python
-span(service = "payments", status = ne("ok"), attrs = {"card.type": exists()})
+span(service = "payments", status = ~eq("ok"), attrs = {"card.type": exists()})
 ```
 
-A comparison on a field that is not there does not match. `status = ne("ok")`
-is false on a span with no status; the match needs the field to be present and
-unequal.
+A comparison on a field that is not there does not match. `~` turns that
+around: `~m` holds on every record where `m` does not, so
+`attrs = {"card.type": ~eq("gift")}` also matches a span with no `card.type`.
+Add `exists()` in a second `span(...)` joined with `&` when the field must be
+present.
+
+`~` is the only way to negate a matcher. `not match("RE")` is plain Starlark
+and gives `False`, so `span(...)` and `log(...)` refuse a bare bool and point
+you to `~`; compare a bool attribute with `eq(True)` or `eq(False)`.
 
 ## Relate spans to each other
 
