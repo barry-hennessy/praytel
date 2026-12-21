@@ -288,12 +288,15 @@ Other functions:
 - **No arbitrary predicates.** A comparison of two fields of two spans
   needs `var`. An aggregate, for example "the sum of the child durations",
   is not possible. The section "Items that we do not do now" of
-  [Pipeline](PIPELINE.md) still applies.
+  [Pipeline](PIPELINE.md) still applies. There is no check that is a
+  Starlark function now. We add one only when a real check cannot use the
+  builders.
 - **`and`, `or` and `not`.** Starlark gives no error for a selection. The
   prompt and `-e` refuse them. A file does not.
 - **The TUI search is longer.** `span(status = "error")` has more characters
   than `{ span:status = error }`. Completion decreases this cost.
-- **No TraceQL text.** A user cannot paste a Tempo query.
+- **No TraceQL text.** A user cannot paste a Tempo query. There is no
+  converter now. We can add some TraceQL compatibility later.
 - **Large integers.** An integer attribute and a number compare as
   `float64`. Values above 2^53 can compare equal. This does not change.
 
@@ -313,7 +316,26 @@ in a log, as in [Pipeline log](PIPELINE-LOG.md).
 
 S5 needs S1 only.
 
+## Decisions
+
+- **D1. No TraceQL converter now.** There is no converter from TraceQL text
+  to Starlark, for example `praytel query convert`. We can add some TraceQL
+  compatibility later.
+- **D2. No check that is a Starlark function now.** We add one only when a
+  real check cannot use the builders. This agrees with "Items that we do not
+  do now" of [Pipeline](PIPELINE.md).
+
+Two decisions about the pipeline came from the review of this design. They
+are in [Pipeline](PIPELINE.md) and in the
+[Pipeline log](PIPELINE-LOG.md#review-decisions):
+
+- A plan can have more than one `exit` sink. The highest code is the exit
+  code.
+- `-e` is given one time. A second `-e` is a usage error.
+
 ## Open questions
 
-- **Q1.** Do we keep a converter from TraceQL text to Starlark, for example
-  `praytel query convert`? It needs a parser, but only for import.
+- **Q1.** Does this document become "Decided" now, before cases and
+  properties have a decision?
+- **Q2.** [Pipeline](PIPELINE.md) describes the query text as a front-end.
+  Do we change it now, or when phase S2 removes the query text?

@@ -439,3 +439,24 @@ cumulative patches in `.pipeline-patches/` (not committed):
 each against the Phase 3 commit. `.pipeline-patches/commit-phases.sh`
 makes one signed commit per phase on its own branch and pushes it, once
 signing works.
+
+## Review decisions
+
+These decisions came from the review of
+[Starlark queries](STARLARK-QUERIES.md), in December 2026.
+
+Decisions:
+- More than one `exit` sink is permitted. The rule stays: a failed child's
+  code wins; if not, praytel exits with the highest code from its sinks and
+  checks. A plan with more than one `exit` sink is not rejected.
+- `-e` is given one time. The code must reject a second `-e` as a usage
+  error.
+
+To know:
+- The code still merges more than one `-e` value (Phase 4). The change to
+  reject a second `-e` is not made yet.
+- When the child fails, each `exit` sink of a snapshot output replays the
+  child's captured output to stderr (`exitSink.Close` in
+  `internal/pipeline/sink.go`). Thus two such sinks print it two times. A
+  check output does not replay. This is from a read
+  of the code; no test covers it and it is not fixed.

@@ -162,6 +162,11 @@ starts; they cannot read files, the time or random values.
 | Triggers | `each` (per event: the stream), `tick` (TUI panes), `settled` (per trace, when it settles), `final` (once the run drains) |
 | Sinks | `stdout`, `stderr`, `file("PATH")`, `pane("NAME")`; add `exit` to let the output decide the exit code as `--snapshot` does |
 
+A plan may have more than one `exit` sink. If the child succeeded, praytel
+exits with the highest code from its sinks and checks: `4` if a check fails,
+`3` if an output is incomplete, and `0` if not. A failed child's code still
+wins.
+
 Away from the TUI, `tree()` and `graph()` print as a snapshot prints them.
 
 More than one output may sink to the same stream. If two outputs both write to

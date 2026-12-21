@@ -319,6 +319,7 @@ function only if a real case cannot use variables, counts and the other
 query expressions.
 
 We do not merge several `--execute` values into one plan. Give `-e` one time.
+A second `-e` is a usage error.
 A plan with more than one output uses a list of outputs, or a script with more
 than one `output(...)` call. We can make `-e` repeatable later if a real case
 needs a committed `.star` file and an inline output in the same run.

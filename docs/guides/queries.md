@@ -233,10 +233,7 @@ ancestor. Thus a new span between two kept spans adds no line to the golden.
 | `where(...)` on the stream | Keeps matching lines; only a query one log can decide, such as `log(source = "stderr")`. |
 | [Checks](../reference/praytel.1.md#checks) | `never`, `some`, `every` and the rest take selections and set the exit code. |
 | [Tables](../reference/praytel.1.md#checks) | `table(selection, columns = [...])` writes one sorted row per selected span. |
-| [Properties](property-tests.md) | A check inside a generated or tabular test. |
 
 ## Next
 
-[Test with properties and tables](property-tests.md) runs the same checks over
-inputs that praytel generates or enumerates, or
-[keep a golden of your tests' traces](golden-traces.md).
+[Keep a golden of your tests' traces](golden-traces.md).
