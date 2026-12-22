@@ -373,14 +373,15 @@ func (c *Check) validate() error {
 // triggerFits reports whether a view can run with a trigger. The stream
 // makes lines per event (each, or a pane's tick); the tree and graph render
 // the projection (a pane's tick, or a trace or the run when it is settled or
-// final); the snapshot renders once a trace or the run is done.
+// final); so do the snapshot and the table. A check judges a trace or the run
+// when it is done.
 func triggerFits(view string, t Trigger) bool {
 	switch view {
 	case ViewStream:
 		return t == Each || t == Tick
-	case ViewTree, ViewGraph:
+	case ViewTree, ViewGraph, ViewSnapshot, ViewTable:
 		return t == Tick || t == Settled || t == Final
-	case ViewSnapshot, ViewCheck, ViewTable:
+	case ViewCheck:
 		return t == Settled || t == Final
 	}
 	return true // an unknown view is reported on its own

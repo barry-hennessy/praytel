@@ -133,6 +133,8 @@ On each tick:
 4. The TUI draws the panes.
 
 When the user types:
+- A pane program that the user changes becomes the plan of its pane. Praytel
+  compiles it when the user presses Enter, and not in the update of the TUI.
 - A key for scroll or a change of window size changes the viewport. It does
   not change the plan.
 - A change to the search query changes the plan of the pane. Praytel compiles

@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/barry-hennessy/bones v0.0.0-20260909160833-ff4b0f9591ec
 	github.com/barry-hennessy/test/sweet v0.0.0-20250910120900-6006d6657c2c
+	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/ansi v0.11.9
@@ -24,6 +25,7 @@ require (
 )
 
 require (
+	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

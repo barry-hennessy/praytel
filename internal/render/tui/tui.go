@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"slices"
 	"sort"
@@ -18,10 +17,8 @@ import (
 	"github.com/barry-hennessy/praytel/internal/filter"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
-	"github.com/barry-hennessy/praytel/internal/render/stream"
 	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/stage"
-	"github.com/barry-hennessy/praytel/internal/view"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -43,53 +40,10 @@ type viewMode uint8
 const (
 	viewTree viewMode = iota
 	viewGraph
-	viewStream
+	// viewLines is a pane made of lines: a stream, a table, a snapshot or
+	// checks.
+	viewLines
 )
-
-// Pane kinds.
-const (
-	PaneTree   = "tree"
-	PaneGraph  = "graph"
-	PaneStream = "stream"
-)
-
-// Pane is one pane of the TUI: an output of the plan with a TUI sink. The
-// TUI shows its panes as tabs, in order; ctrl+g moves to the next.
-type Pane struct {
-	Name   string
-	Kind   string
-	Stages []stage.Stage
-	// Program is the Starlark text that makes the pane's stages and view.
-	Program string
-}
-
-// DefaultPanes are the panes of --tui: the tree, then the graph.
-func DefaultPanes() []Pane {
-	return []Pane{
-		{Name: PaneTree, Kind: PaneTree, Program: "tree()"},
-		{Name: PaneGraph, Kind: PaneGraph, Program: "graph()"},
-	}
-}
-
-// paneState is a pane and, for a stream pane, the lines it has made.
-type paneState struct {
-	Pane
-	stream *stream.View
-	lines  []string
-	// lens is the forest through the pane's stages, made on first use.
-	lens projection.Reader
-}
-
-func viewOf(kind string) viewMode {
-	switch kind {
-	case PaneGraph:
-		return viewGraph
-	case PaneStream:
-		return viewStream
-	default:
-		return viewTree
-	}
-}
 
 // componentPalette is handed out, in order and then round again, to each
 // component that calls another (see Model.colors). A component that calls
@@ -138,6 +92,24 @@ type Model struct {
 	// panes are the plan's TUI outputs; pane is the one on show.
 	panes []*paneState
 	pane  int
+	// nextPane is the last id that a pane got.
+	nextPane int
+
+	// editor is open while the user changes a pane's program; runs counts
+	// the runs of programs. windowCmd is true after ctrl+w, which starts a
+	// pane command. note is a remark for the footer until the next key.
+	editor    *editor
+	runs      int
+	windowCmd bool
+	note      string
+
+	// What a pane that opens later has to know of the run: the traces that
+	// were evicted, and whether telemetry was shed or all read. final is true once the events have ended.
+	evicted     map[string]bool
+	shed        bool
+	drained     bool
+	final       bool
+	settleAfter time.Duration
 
 	// callers holds the selectionKey of every span named as another's
 	// parent, whether or not it has arrived yet. colors gives each component
@@ -180,30 +152,21 @@ func NewModel(events <-chan domain.Event, filt *filter.Filter) Model {
 		filt, _ = filter.New(filter.Query{})
 	}
 
-	return Model{
+	m := Model{
 		events:  events,
 		filt:    filt,
 		forest:  projection.New(),
-		panes:   panesOf(DefaultPanes()),
 		callers: make(map[string]bool),
 		colors:  make(map[string]int),
 		cache:   &viewCache{},
 		width:   80,
 		height:  24,
 		now:     time.Now(),
-	}
-}
 
-func panesOf(ps []Pane) []*paneState {
-	out := make([]*paneState, 0, len(ps))
-	for _, p := range ps {
-		st := &paneState{Pane: p}
-		if p.Kind == PaneStream {
-			st.stream = stream.NewView(slog.New(slog.DiscardHandler), false, nil)
-		}
-		out = append(out, st)
+		evicted:     make(map[string]bool),
+		settleAfter: defaultSettleAfter,
 	}
-	return out
+	return m.WithPanes(nil)
 }
 
 // WithPanes is m showing panes instead of the default tree and graph. The
@@ -212,9 +175,18 @@ func (m Model) WithPanes(panes []Pane) Model {
 	if len(panes) == 0 {
 		panes = DefaultPanes()
 	}
-	m.panes = panesOf(panes)
-	m.pane = 0
-	m.view = viewOf(panes[0].Kind)
+	m.panes = nil
+	for _, p := range panes {
+		m.nextPane++
+		st, err := m.startPane(p, paneRev{id: m.nextPane})
+		if err != nil {
+			// The plan was valid, so this pane is one that a caller made.
+			m.note = p.Name + ": " + err.Error()
+			continue
+		}
+		m.panes = append(m.panes, st)
+	}
+	m.show(0)
 	return m
 }
 
@@ -239,7 +211,7 @@ func (m Model) reader() projection.Reader {
 	if m.cache == nil {
 		return stage.Where(e).Lens(r)
 	}
-	key := whereKey{query: m.query, pane: m.pane}
+	key := whereKey{query: m.query, pane: m.paneKey()}
 	if m.cache.whereKey != key || m.cache.whereLens == nil {
 		m.cache.whereKey, m.cache.whereLens = key, stage.Where(e).Lens(r)
 	}
@@ -258,19 +230,25 @@ func (m Model) structuredQuery() (e query.Expr, err error, ok bool) {
 		return nil, nil, false
 	}
 	if m.cache == nil {
-		e, err = parseFilter(text)
+		e, err = m.parseFilter(text)
 		return e, err, true
 	}
 	// A frame asks for the query several times: evaluate the text once.
-	if c := &m.cache.filter; !c.ok || c.text != text {
-		c.e, c.err = parseFilter(text)
-		c.text, c.ok = text, true
+	if c := &m.cache.filter; !c.ok || c.text != text || c.pane != m.paneKey() {
+		c.e, c.err = m.parseFilter(text)
+		c.text, c.pane, c.ok = text, m.paneKey(), true
 	}
 	return m.cache.filter.e, m.cache.filter.err, true
 }
 
-func parseFilter(text string) (query.Expr, error) {
-	e, err := selection.Parse(text)
+// parseFilter evaluates the text of a search. It can use the names of the
+// pane's program.
+func (m Model) parseFilter(text string) (query.Expr, error) {
+	parse := selection.Parse
+	if m.pane < len(m.panes) && m.current().prog != nil {
+		parse = m.current().prog.Filter
+	}
+	e, err := parse(text)
 	if err != nil {
 		return nil, err
 	}
@@ -325,14 +303,39 @@ func tick() tea.Cmd {
 // Update applies one Bubble Tea message.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
+	if rest, ok := m.afterCommand(msg); ok {
+		// Keys typed fast come as one message, but a command is one key.
+		k := msg.(tea.KeyMsg)
+		k.Runes = k.Runes[:1]
+		var more tea.Cmd
+		next, cmd = m.update(k)
+		next, more = next.update(rest)
+		cmd = tea.Batch(cmd, more)
+	}
 	if layout := next.relayoutGraph(); layout != nil {
 		cmd = tea.Batch(cmd, layout)
 	}
 	return next, cmd
 }
 
+// afterCommand is what was typed after a command key in the same message.
+func (m Model) afterCommand(msg tea.Msg) (rest tea.KeyMsg, ok bool) {
+	k, isKey := msg.(tea.KeyMsg)
+	if !isKey || k.Type != tea.KeyRunes || k.Paste || len(k.Runes) < 2 || m.editor != nil {
+		return tea.KeyMsg{}, false
+	}
+	if !m.windowCmd && (m.query != "" || k.Runes[0] != ':') {
+		return tea.KeyMsg{}, false
+	}
+	rest = k
+	rest.Runes = k.Runes[1:]
+	return rest, true
+}
+
 func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case programMsg:
+		m.programRan(msg)
 	case graphLaidOutMsg:
 		g := &m.cache.graph
 		g.key, g.ok, g.at, g.cost, g.val = msg.key, true, m.now, msg.cost, msg.layout
@@ -342,12 +345,13 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			m.apply(ev)
 		}
 		if !msg.ok {
-			m.done = true
+			m.finish()
 			return m, nil
 		}
 		return m, waitEvent(m.events)
 	case tickMsg:
 		m.now = time.Time(msg)
+		m.settle()
 		if m.done {
 			return m, nil
 		}
@@ -355,12 +359,28 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if m.editor != nil {
+			m.sizeEditor()
+		}
 		m.clampScroll()
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c", "ctrl+q":
+		m.note = ""
+		switch key := msg.String(); {
+		case key == "ctrl+c", key == "ctrl+q":
 			m.quitting = true
 			return m, tea.Quit
+		case m.editor != nil:
+			return m.editKey(msg)
+		case m.windowCmd:
+			return m.windowKey(msg)
+		case key == ":" && m.query == "" && !msg.Paste:
+			// In a search it is a character like any other.
+			m.openEditor()
+			return m, nil
+		}
+		switch msg.String() {
+		case "ctrl+w":
+			m.windowCmd = true
 		case "tab":
 			if m.mode == searchTraces {
 				m.mode = searchLogs
@@ -370,12 +390,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			m.scroll = 0
 			m.hscroll = 0
 		case "ctrl+g":
-			if len(m.panes) > 0 {
-				m.pane = (m.pane + 1) % len(m.panes)
-				m.view = viewOf(m.panes[m.pane].Kind)
-			}
-			m.scroll = 0
-			m.hscroll = 0
+			m.show(m.pane + 1)
 		case "esc":
 			m.query = ""
 			m.cursorBack = 0
@@ -426,7 +441,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		case "home":
 			m.hscroll = 0
 		default:
-			if msg.Type == tea.KeyRunes {
+			if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
 				before, after := m.splitQuery()
 				m.query = string(before) + string(msg.Runes) + string(after)
 				m.scroll = 0
@@ -462,13 +477,16 @@ func (m *Model) apply(ev domain.Event) {
 	m.forest.SetNow(m.now)
 	m.forest.Apply(ev)
 	for _, p := range m.panes {
-		if p.stream == nil {
-			continue
+		if p.stream != nil {
+			p.observe(ev)
 		}
-		stage.Chain(p.Stages, ev, func(ev domain.Event) {
-			p.stream.Observe(ev, nil)
-		})
-		p.lines = append(p.lines, p.stream.Render(nil, view.Viewport{})...)
+		for _, c := range p.checks {
+			c.Observe(ev, m.forest)
+		}
+		switch ev.(type) {
+		case domain.ForestEvicted, domain.ForestShed:
+			p.reportOf = -1 // the checks have something new to say
+		}
 	}
 	switch ev := ev.(type) {
 	case domain.SpanUpserted:
@@ -476,10 +494,12 @@ func (m *Model) apply(ev domain.Event) {
 	case domain.SpanParentLinked:
 		m.colorCallers(m.forest.Span(ev.TraceID, ev.SpanID))
 	case domain.DrainComplete:
-		m.done = true
+		m.done, m.drained = true, true
 	case domain.ForestEvicted:
+		m.evicted[ev.TraceID] = true
 		m.warning = "data pressure: evicted the oldest completed trace"
 	case domain.ForestShed:
+		m.shed = true
 		m.warning = "data pressure: newest telemetry was dropped"
 	}
 }
@@ -551,8 +571,8 @@ func (m Model) View() string {
 	m.clampScroll()
 	var visible []string
 	switch m.view {
-	case viewStream:
-		lines := m.streamLines()
+	case viewLines:
+		lines := m.paneLines()
 		from := min(m.scroll, len(lines))
 		visible = make([]string, 0, height)
 		for _, l := range lines[from:min(from+height, len(lines))] {
@@ -587,7 +607,16 @@ func (m Model) View() string {
 }
 
 func (m Model) contentHeight() int {
-	return max(1, m.height-3)
+	return max(1, m.height-m.panelHeight())
+}
+
+// panelHeight is how many lines the footer has: a rule, the search and the
+// help, unless the editor is open or an error needs more.
+func (m Model) panelHeight() int {
+	if m.editor == nil && !strings.HasPrefix(m.query, "/") {
+		return 3
+	}
+	return lipgloss.Height(m.panel())
 }
 
 // clampScroll keeps the vertical scroll within what there is to show, so
@@ -598,8 +627,8 @@ func (m *Model) clampScroll() {
 	switch m.view {
 	case viewGraph:
 		lines = m.cachedGraph().lineCount()
-	case viewStream:
-		lines = len(m.streamLines())
+	case viewLines:
+		lines = len(m.paneLines())
 	default:
 		lines = m.cachedTree().lines
 	}
@@ -614,6 +643,7 @@ func (m *Model) clampScroll() {
 type viewCache struct {
 	tree  cached[*treeLayout]
 	graph cached[*graphLayout]
+	lines cached[[]string] // of a table or a snapshot
 
 	// whereLens is the reader of the query in the search box, for the pane
 	// it was made for; it follows the forest by itself.
@@ -623,6 +653,7 @@ type viewCache struct {
 	filter struct {
 		ok   bool
 		text string
+		pane paneRev
 		e    query.Expr
 		err  error
 	}
@@ -636,7 +667,7 @@ type viewCache struct {
 
 type whereKey struct {
 	query string
-	pane  int
+	pane  paneRev
 }
 
 // panelKey is everything the footer is rendered from.
@@ -644,6 +675,10 @@ type panelKey struct {
 	mode       searchMode
 	view       viewMode
 	pane       int
+	paneRev    paneRev
+	panes      int
+	windowCmd  bool
+	note       string
 	query      string
 	cursorBack int
 	width      int
@@ -656,7 +691,7 @@ type cacheKey struct {
 	version int
 	query   string
 	mode    searchMode
-	pane    int
+	pane    paneRev
 }
 
 type cached[T any] struct {
@@ -670,7 +705,7 @@ type cached[T any] struct {
 }
 
 func (m Model) cacheKey() cacheKey {
-	return cacheKey{version: m.forest.Version(), query: m.query, mode: m.mode, pane: m.pane}
+	return cacheKey{version: m.forest.Version(), query: m.query, mode: m.mode, pane: m.paneKey()}
 }
 
 // slowBuild is how long a build has to take before the result is reused
@@ -686,7 +721,7 @@ const slowBuild = 10 * time.Millisecond
 func (c *cached[T]) get(m Model, build func() T) T {
 	key := m.cacheKey()
 	if c.ok && c.key != key {
-		sameSearch := c.key.query == key.query && c.key.mode == key.mode
+		sameSearch := c.key.query == key.query && c.key.mode == key.mode && c.key.pane == key.pane
 		if sameSearch && !m.done && c.cost >= slowBuild &&
 			m.now.Sub(c.at) < max(tickInterval, 4*c.cost) {
 			return c.val
@@ -716,9 +751,10 @@ func (m Model) cachedGraph() *graphLayout {
 	}
 	g := &m.cache.graph
 	switch {
-	case g.ok && (g.pending || g.cost >= slowBuild):
+	case g.ok && g.key.pane == m.paneKey() && (g.pending || g.cost >= slowBuild):
 		return g.val
-	case g.pending:
+	case g.pending, g.ok && g.cost >= slowBuild:
+		// Nothing yet, or the graph of another pane.
 		return &graphLayout{placeholder: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("245")).
 			Render("  Laying out the graph…")}
@@ -1357,8 +1393,12 @@ func clean(s string) string {
 // panel returns the footer, rendering it again only when what it shows has
 // changed.
 func (m Model) panel() string {
+	if m.editor != nil {
+		return m.editorPanel()
+	}
 	key := panelKey{
-		mode: m.mode, view: m.view, pane: m.pane, query: m.query, cursorBack: m.cursorBack,
+		mode: m.mode, view: m.view, pane: m.pane, query: m.query,
+		paneRev: m.paneKey(), panes: len(m.panes), windowCmd: m.windowCmd, note: m.note, cursorBack: m.cursorBack,
 		width: m.width, hscroll: m.hscroll, done: m.done, warning: m.warning,
 	}
 	c := m.cache
@@ -1377,15 +1417,6 @@ func (m Model) renderPanel() string {
 	} else {
 		logStyle = active
 	}
-	viewLabel := "tree"
-	if m.view == viewGraph {
-		viewLabel = "graph"
-	}
-	if m.pane < len(m.panes) && len(m.panes) > 1 {
-		viewLabel = fmt.Sprintf("%s %d/%d", m.panes[m.pane].Name, m.pane+1, len(m.panes))
-	} else if m.pane < len(m.panes) {
-		viewLabel = m.panes[m.pane].Name
-	}
 	viewStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("135")).Bold(true)
 	state := "running"
 	if m.done {
@@ -1395,7 +1426,7 @@ func (m Model) renderPanel() string {
 		" %s  %s   %s   › %s",
 		traceStyle.Render("traces"),
 		logStyle.Render("logs"),
-		viewStyle.Render(viewLabel),
+		viewStyle.Render(m.paneLabel()),
 		m.queryWithCursor(),
 	)
 	arrows := "←/→ pan"
@@ -1403,7 +1434,7 @@ func (m Model) renderPanel() string {
 		arrows = "←/→ cursor, ⇧ pan"
 	}
 	help := fmt.Sprintf(
-		" tab mode • ctrl+g next pane • ↑/↓ scroll • %s • esc clear • ctrl+q quit • %s",
+		" tab mode • ctrl+g next pane • : program • ↑/↓ scroll • %s • esc clear • ctrl+q quit • %s",
 		arrows,
 		state,
 	)
@@ -1412,20 +1443,41 @@ func (m Model) renderPanel() string {
 	}
 	helpColor := lipgloss.Color("241")
 	if _, err, ok := m.structuredQuery(); ok && err != nil {
-		help = " " + err.Error()
+		help = m.wrapError(err.Error())
 		helpColor = lipgloss.Color("203")
+	} else if m.windowCmd {
+		help = " ctrl+w: n new pane • c close • w next • p previous"
+		helpColor = lipgloss.Color("39")
+	} else if m.note != "" {
+		help = " " + m.note
+		helpColor = lipgloss.Color("214")
 	} else if m.warning != "" {
 		help = " " + m.warning + " • " + state
 		helpColor = lipgloss.Color("214")
 	}
-	help = lipgloss.NewStyle().Foreground(helpColor).Render(help)
+	return m.frame(line, help, helpColor)
+}
 
+// paneLabel is the name of the pane on show, with its place among them.
+func (m Model) paneLabel() string {
+	if m.pane >= len(m.panes) {
+		return ""
+	}
+	if len(m.panes) == 1 {
+		return m.current().Name
+	}
+	return fmt.Sprintf("%s %d/%d", m.current().Name, m.pane+1, len(m.panes))
+}
+
+// frame is a footer: a rule, body and help.
+func (m Model) frame(body, help string, helpColor lipgloss.Color) string {
+	help = lipgloss.NewStyle().Foreground(helpColor).Render(help)
 	return lipgloss.NewStyle().
 		BorderTop(true).
 		BorderStyle(lipgloss.NormalBorder()).
 		BorderForeground(lipgloss.Color("240")).
 		Width(max(1, m.width)).
-		Render(line + "\n" + help)
+		Render(body + "\n" + help)
 }
 
 // queryWithCursor renders the query with the rune under the cursor in
@@ -1447,6 +1499,8 @@ type TUI struct {
 	in     io.Reader
 	out    io.Writer
 	panes  []Pane
+
+	settleAfter time.Duration
 }
 
 // New constructs a TUI over the event stream. A nil filt shows everything;
@@ -1465,6 +1519,13 @@ func New(
 	return TUI{lt: lt, events: events, filt: filt, in: in, out: out, panes: panes}
 }
 
+// WithSettleAfter is t with panes of checks that judge a trace once it has
+// been quiet for d; zero means half a second.
+func (t TUI) WithSettleAfter(d time.Duration) TUI {
+	t.settleAfter = d
+	return t
+}
+
 func (t TUI) Run(ctx context.Context) error {
 	_, log, span := t.lt.Name("tui.TUI.Run").Start(ctx)
 	defer span.End()
@@ -1473,7 +1534,7 @@ func (t TUI) Run(ctx context.Context) error {
 	}
 
 	p := tea.NewProgram(
-		NewModel(t.events, t.filt).WithPanes(t.panes),
+		NewModel(t.events, t.filt).WithPanes(t.panes).WithSettleAfter(t.settleAfter),
 		tea.WithContext(ctx),
 		tea.WithInput(t.in),
 		tea.WithOutput(t.out),
@@ -1484,12 +1545,4 @@ func (t TUI) Run(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-// streamLines is what the stream pane on show has made.
-func (m Model) streamLines() []string {
-	if m.pane >= len(m.panes) {
-		return nil
-	}
-	return m.panes[m.pane].lines
 }

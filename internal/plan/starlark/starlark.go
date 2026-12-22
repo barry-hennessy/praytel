@@ -63,6 +63,9 @@ type compiler struct {
 
 	env         *selection.Env
 	predeclared sl.StringDict
+
+	// pane is true for a pane program, which cannot call output().
+	pane bool
 }
 
 func newCompiler(dir string, w io.Writer) *compiler {
