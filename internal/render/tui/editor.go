@@ -19,6 +19,8 @@ type editor struct {
 	err  string
 	// run is the number of the run whose result the editor waits for, or 0.
 	run int
+	// words are what tab found, if there are more than one.
+	words string
 }
 
 // indent is what a line in a block or a bracket starts with.
@@ -96,21 +98,28 @@ func (m Model) editKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		m.runs++
-		run := m.runs
+		run, dir := m.runs, m.dir
 		ed.run, ed.err = run, ""
 		// A program can take a while to reach the step cap.
 		return m, func() tea.Msg {
 			var out strings.Builder
-			prog, err := starlark.CompilePane(strings.TrimRight(text, " \t\n"), ".", &out)
+			prog, err := starlark.CompilePane(strings.TrimRight(text, " \t\n"), dir, &out)
 			return programMsg{run: run, prog: prog, err: err, printed: out.String()}
 		}
 	case "alt+enter", "ctrl+j":
 		m.newLine()
 		return m, nil
-	case "tab", "ctrl+g":
+	case "tab":
+		m.complete()
+		return m, nil
+	case "ctrl+s":
+		m.openWriter()
+		return m, nil
+	case "ctrl+g":
 		return m, nil
 	}
 	before := ed.area.Value()
+	ed.words = ""
 	// With room for all it can hold, the area does not scroll as it grows.
 	ed.area.SetHeight(m.maxEditorHeight())
 	var cmd tea.Cmd
@@ -126,15 +135,22 @@ func (m Model) editKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 // of a run that is still going.
 func (ed *editor) edited() { ed.err, ed.run = "", 0 }
 
+// beforeCursor is the text up to the cursor.
+func (ed *editor) beforeCursor() string {
+	lines := strings.Split(ed.area.Value(), "\n")
+	row := ed.area.Line()
+	info := ed.area.LineInfo()
+	line := []rune(lines[row])
+	line = line[:min(len(line), info.StartColumn+info.ColumnOffset)]
+	return strings.Join(append(lines[:row:row], string(line)), "\n")
+}
+
 // newLine starts a line at the cursor, with the indent of the line it is on
 // and one more after a colon or an open bracket.
 func (m *Model) newLine() {
 	a := &m.editor.area
-	line := strings.Split(a.Value(), "\n")[a.Line()]
-	info := a.LineInfo()
-	if at := info.StartColumn + info.ColumnOffset; at < len([]rune(line)) {
-		line = string([]rune(line)[:at])
-	}
+	line := m.editor.beforeCursor()
+	line = line[strings.LastIndexByte(line, '\n')+1:]
 	lead := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 	if t := strings.TrimSpace(line); t != "" && strings.ContainsAny(t[len(t)-1:], ":([{") {
 		lead += indent
@@ -179,7 +195,7 @@ func (m Model) windowKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		m.openEditor()
 	case "c":
-		m.closePane()
+		m.askToClose()
 	case "w":
 		m.show(m.pane + 1)
 	case "p":
@@ -191,11 +207,13 @@ func (m Model) windowKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 // editorPanel is the footer while the editor is open.
 func (m Model) editorPanel() string {
 	ed := m.editor
-	help := " " + m.paneLabel() + " • enter run • alt+enter new line • esc close"
+	help := " " + m.paneLabel() + " • enter run • alt+enter new line • tab complete • ctrl+s write • esc close"
 	color := lipgloss.Color("241")
 	switch {
 	case ed.err != "":
 		help, color = m.wrapError(ed.err), lipgloss.Color("203")
+	case ed.words != "":
+		help = " " + ansi.Truncate(ed.words, max(1, m.width-2), "…")
 	case ed.run != 0:
 		help = " " + m.paneLabel() + " • running… • esc close"
 	}

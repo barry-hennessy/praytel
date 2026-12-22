@@ -31,7 +31,7 @@ trace/span tree instead.
 | `--snapshot="tree graph"` | off | Print one deterministic plain-text snapshot of the trace tree and/or component graph (see [Snapshots](#snapshots)). No default: give at least one view, with `=`. Cannot be combined with `--tui`. |
 | `--snapshot-attrs="GLOBS"` | none | Span attributes to show in a snapshot: whitespace-separated key globs, `-` excludes (excludes win). Bare `--snapshot-attrs` shows all; `"-c"` shows all but `c`. Always give a selection with `=`. |
 | `--snapshot-logs` | off | Include log lines (and captured stdout/stderr) in a snapshot. |
-| `-e`, `--execute=CODE\|FILE.star` | none | Declare the outputs in Starlark instead (see [Plans](#plans)). A value ending in `.star` is a file. Given once. Cannot be combined with `--tui` or `--snapshot`. |
+| `-e`, `--execute=CODE\|FILE.star` | none | Declare the outputs in Starlark instead (see [Plans](#plans)). A value ending in `.star` is a file. Given once. Cannot be combined with `--snapshot`. With `--tui`, adds the default panes if the code declares none. |
 | `--print-plan` | off | Print the plan the other flags make, as JSON, and exit. Needs no command. |
 | `--format=text\|ndjson` | `text` | How [checks](#checks) and tables report. |
 
@@ -84,8 +84,9 @@ what it selects, in place, and the footer shows a query that does not parse.
 | Tab | Switch between searching traces and searching log bodies. |
 | Ctrl-G | Show the next pane: with `--tui`, switch between the tree view and the call graph view. |
 | Ctrl-W, then `n` | Open a new pane after this one, with a copy of its program, and edit it. |
-| Ctrl-W, then `c` | Close this pane. The last pane cannot be closed. |
+| Ctrl-W, then `c` | Close this pane. If its program changed and is not in a file, choose to write it, lose it or keep the pane. The last pane cannot be closed. |
 | Ctrl-W, then `w` / `p` | Go to the next / previous pane. |
+| Ctrl-S | [Write the program](#writing-a-pane-to-a-file) of this pane to a file. |
 | ↑ / ↓ (or Ctrl-K / Ctrl-J) | Scroll one line. |
 | PgUp / PgDn | Scroll one page. |
 | ← / → (or Ctrl-B / Ctrl-F) | Move the cursor in the search; with no search, scroll horizontally. |
@@ -125,10 +126,31 @@ stream.
 |---|---|
 | Enter | Run the program. If a bracket is open or a block starts, add a line. |
 | Alt-Enter, Ctrl-J | Add a line. |
+| Tab | Complete the word: a builtin, a name of the program or, in a string, an attribute key that the run sent. |
+| Ctrl-S | Write the program to a file; it runs first. |
 | Esc | Close the editor. The pane keeps the last program that ran. |
 
 An error shows in the footer with its line and column, and the pane keeps the
 last program that ran.
+
+### Writing a pane to a file
+
+Ctrl-S asks for a name: `w calls.star`. The file does what the pane does:
+
+| Pane | The file | Run it with |
+|---|---|---|
+| A view | The program, with its last expression in `output(... \| tick \| pane("NAME"))` | `praytel --tui -e calls.star -- COMMAND` |
+| Checks | The program as it is | `praytel -e checks.star -- COMMAND` |
+
+`w` leaves a file alone that this pane did not write; `w!` replaces it. The
+name must end in `.star`.
+
+A program with a value that the next run does not have is not written, and the
+message names the value: a trace ID, a span ID or another UUID, a timestamp
+(also as a Unix time from 2020 to 2035), or any value of `trace_id` or of an
+attribute such as `process.pid`, `thread.id`, `service.instance.id`,
+`container.id`, `k8s.pod.name` or `network.peer.port`. `exists()` and `var()`
+work on those attributes.
 
 ## Snapshots
 

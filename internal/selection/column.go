@@ -37,10 +37,12 @@ func Column(name string) (query.Field, error) {
 	if s := suggestColumn(name); s != "" {
 		return query.Field{}, fmt.Errorf("unknown column %q: did you mean %q?", name, s)
 	}
-	return query.Field{}, fmt.Errorf("unknown column %q: want %s, attrs.KEY or resource.KEY", name, strings.Join(columnNames(), ", "))
+	return query.Field{}, fmt.Errorf("unknown column %q: want %s, attrs.KEY or resource.KEY", name, strings.Join(Columns(), ", "))
 }
 
-func columnNames() []string {
+// Columns are the names of the fields that a table can show, without the
+// attributes.
+func Columns() []string {
 	var out []string
 	for _, ks := range [][]keyword{spanKeywords, columnsOnly} {
 		for _, k := range ks {
@@ -57,7 +59,7 @@ func suggestColumn(name string) string {
 		if scope == "trace" {
 			field = "trace_" + field
 		}
-		for _, n := range columnNames() {
+		for _, n := range Columns() {
 			if n == field {
 				return n
 			}

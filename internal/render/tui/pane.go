@@ -111,6 +111,10 @@ type paneState struct {
 	// lens is the forest through the pane's stages, made on first use.
 	lens projection.Reader
 
+	// saved is the program when the pane opened or was last written, to
+	// file, which then held wrote.
+	saved, file, wrote string
+
 	// stream makes the lines of a stream pane, one event at a time.
 	stream *stream.View
 	lines  []string
@@ -140,7 +144,7 @@ func viewOf(kind string) viewMode {
 // made if it had been there from the start of the run, as far as the forest
 // can tell.
 func (m Model) startPane(p Pane, key paneRev) (*paneState, error) {
-	st := &paneState{Pane: p, paneRev: key, reportOf: -1}
+	st := &paneState{Pane: p, paneRev: key, reportOf: -1, saved: p.Program}
 	switch p.Kind {
 	case PaneStream:
 		st.stream = stream.NewView(slog.New(slog.DiscardHandler), false, nil)
@@ -410,7 +414,7 @@ func (m *Model) setProgram(id int, prog *starlark.Program) error {
 	if err != nil {
 		return err
 	}
-	st.prog = prog
+	st.prog, st.saved, st.file, st.wrote = prog, old.saved, old.file, old.wrote
 	m.panes = slices.Clone(m.panes)
 	m.panes[i] = st
 	if i == m.pane {

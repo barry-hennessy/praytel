@@ -196,8 +196,8 @@ func Parse(args []string, errOut io.Writer) (Config, error) {
 		fmt.Fprintln(errOut, err)
 		return Config{}, ErrUsage
 	}
-	if code != "" && (*tuiMode || set["snapshot"]) {
-		fmt.Fprintln(errOut, "--execute cannot be combined with --tui or --snapshot")
+	if code != "" && set["snapshot"] {
+		fmt.Fprintln(errOut, "--execute cannot be combined with --snapshot")
 		return Config{}, ErrUsage
 	}
 
