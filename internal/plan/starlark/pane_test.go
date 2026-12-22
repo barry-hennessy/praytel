@@ -145,6 +145,9 @@ func FuzzPaneProgram(f *testing.F) {
 		if strings.Contains(text, "\x00") {
 			t.Skip("the scanner takes it for the end")
 		}
+		if typed, words := starlark.Complete(text, text, nil, starlark.Keys{Attrs: []string{"é", text}}); typed > len(text) {
+			t.Fatalf("%q: completes %d bytes: %q", text, typed, words)
+		}
 		opts := &syntax.FileOptions{TopLevelControl: true, Set: true, While: true, Recursion: true}
 		if _, err := opts.Parse("", text, 0); err == nil && starlark.NeedsMore(text) {
 			t.Fatalf("%q is complete", text)
@@ -158,6 +161,14 @@ func FuzzPaneProgram(f *testing.F) {
 		}
 		if len(p.Outputs) == 0 {
 			t.Fatalf("%q shows nothing", text)
+		}
+		if file, err := p.File("p", "."); err != nil {
+			// A program that runs is refused only for a value of one run.
+			if !strings.HasSuffix(err.Error(), "another run has another one") {
+				t.Fatalf("%q: %v", text, err)
+			}
+		} else if _, err := starlark.Compile(file, ".", io.Discard); err != nil {
+			t.Fatalf("%q: the file\n%s\n%v", text, file, err)
 		}
 	})
 }

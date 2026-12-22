@@ -99,9 +99,13 @@ type Model struct {
 	// the runs of programs. windowCmd is true after ctrl+w, which starts a
 	// pane command. note is a remark for the footer until the next key.
 	editor    *editor
+	writer    *writer
 	runs      int
 	windowCmd bool
 	note      string
+
+	// dir is where programs load and write files.
+	dir string
 
 	// What a pane that opens later has to know of the run: the traces that
 	// were evicted, and whether telemetry was shed or all read. final is true once the events have ended.
@@ -162,6 +166,7 @@ func NewModel(events <-chan domain.Event, filt *filter.Filter) Model {
 		width:   80,
 		height:  24,
 		now:     time.Now(),
+		dir:     ".",
 
 		evicted:     make(map[string]bool),
 		settleAfter: defaultSettleAfter,
@@ -302,16 +307,15 @@ func tick() tea.Cmd {
 
 // Update applies one Bubble Tea message.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	next, cmd := m.update(msg)
 	if rest, ok := m.afterCommand(msg); ok {
 		// Keys typed fast come as one message, but a command is one key.
-		k := msg.(tea.KeyMsg)
-		k.Runes = k.Runes[:1]
-		var more tea.Cmd
-		next, cmd = m.update(k)
-		next, more = next.update(rest)
-		cmd = tea.Batch(cmd, more)
+		k := rest
+		k.Runes = msg.(tea.KeyMsg).Runes[:1]
+		next, cmd := m.Update(k)
+		next, more := next.Update(rest)
+		return next, tea.Batch(cmd, more)
 	}
+	next, cmd := m.update(msg)
 	if layout := next.relayoutGraph(); layout != nil {
 		cmd = tea.Batch(cmd, layout)
 	}
@@ -321,21 +325,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // afterCommand is what was typed after a command key in the same message.
 func (m Model) afterCommand(msg tea.Msg) (rest tea.KeyMsg, ok bool) {
 	k, isKey := msg.(tea.KeyMsg)
-	if !isKey || k.Type != tea.KeyRunes || k.Paste || len(k.Runes) < 2 || m.editor != nil {
+	if !isKey || k.Type != tea.KeyRunes || k.Paste || len(k.Runes) < 2 {
 		return tea.KeyMsg{}, false
 	}
-	if !m.windowCmd && (m.query != "" || k.Runes[0] != ':') {
-		return tea.KeyMsg{}, false
+	switch {
+	case m.writer != nil:
+		ok = m.writer.asking
+	case m.editor != nil:
+	case m.windowCmd:
+		ok = true
+	default:
+		ok = m.query == "" && k.Runes[0] == ':'
 	}
 	rest = k
 	rest.Runes = k.Runes[1:]
-	return rest, true
+	return rest, ok
 }
 
 func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case programMsg:
 		m.programRan(msg)
+	case writtenMsg:
+		m.programWritten(msg)
 	case graphLaidOutMsg:
 		g := &m.cache.graph
 		g.key, g.ok, g.at, g.cost, g.val = msg.key, true, m.now, msg.cost, msg.layout
@@ -369,6 +381,8 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		case key == "ctrl+c", key == "ctrl+q":
 			m.quitting = true
 			return m, tea.Quit
+		case m.writer != nil:
+			return m.writeKey(msg)
 		case m.editor != nil:
 			return m.editKey(msg)
 		case m.windowCmd:
@@ -379,6 +393,8 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		switch msg.String() {
+		case "ctrl+s":
+			m.openWriter()
 		case "ctrl+w":
 			m.windowCmd = true
 		case "tab":
@@ -613,7 +629,7 @@ func (m Model) contentHeight() int {
 // panelHeight is how many lines the footer has: a rule, the search and the
 // help, unless the editor is open or an error needs more.
 func (m Model) panelHeight() int {
-	if m.editor == nil && !strings.HasPrefix(m.query, "/") {
+	if m.editor == nil && m.writer == nil && !strings.HasPrefix(m.query, "/") {
 		return 3
 	}
 	return lipgloss.Height(m.panel())
@@ -1393,6 +1409,9 @@ func clean(s string) string {
 // panel returns the footer, rendering it again only when what it shows has
 // changed.
 func (m Model) panel() string {
+	if m.writer != nil {
+		return m.writerPanel()
+	}
 	if m.editor != nil {
 		return m.editorPanel()
 	}

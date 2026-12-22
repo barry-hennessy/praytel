@@ -109,10 +109,34 @@ func TestFlagsEqualTheirExecuteForms(t *testing.T) {
 	}
 }
 
-func TestExecuteExcludesModeFlags(t *testing.T) {
-	for _, mode := range []string{"--tui", "--snapshot=tree"} {
-		if _, err := args.Parse([]string{mode, "-e", "x", "--", "true"}, io.Discard); err == nil {
-			t.Fatalf("%s with -e parsed", mode)
+func TestExecuteExcludesSnapshot(t *testing.T) {
+	if _, err := args.Parse([]string{"--snapshot=tree", "-e", "x", "--", "true"}, io.Discard); err == nil {
+		t.Fatal("--snapshot with -e parsed")
+	}
+}
+
+// --tui with --execute shows the panes of the file, or the default ones if
+// it has none.
+func TestTUIWithExecute(t *testing.T) {
+	const file = `snapshot("tree") | final | file("trace.txt")`
+	for execute, same := range map[string]string{
+		`graph() | tick | pane("calls")`: `graph() | tick | pane("calls")`,
+		file:                             `[tree() | tick | pane("tree"), graph() | tick | pane("graph"), ` + file + `]`,
+	} {
+		var plans [][]byte
+		for _, argv := range [][]string{{"--tui", "-e", execute, "--", "true"}, {"-e", same, "--", "true"}} {
+			cfg, err := args.Parse(argv, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := cfg.Plan()
+			if err != nil {
+				t.Fatal(err)
+			}
+			plans = append(plans, p.Explain())
+		}
+		if !bytes.Equal(plans[0], plans[1]) {
+			t.Fatalf("--tui -e %s:\n%s\nwant:\n%s", execute, plans[0], plans[1])
 		}
 	}
 }

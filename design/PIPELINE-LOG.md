@@ -765,6 +765,42 @@ Repaired:
   key type.
 - A slow frame of one pane could show in a different pane with the same view.
 
+### #74: Write a pane, and complete names
+
+Checks:
+- Property: for a random pane program, the file from the writer compiles to a
+  plan with the same stages and view, or the same checks. The programs have
+  comments, names, functions and different layouts of the last expression.
+- The writer also makes this check itself before each write.
+- A test writes a view, compiles the file and shows it. The screen is the same.
+- Tests for each refusal: a run error, an ID, a timestamp and a volatile key.
+- Tests for each answer when a pane closes, and for each case with no question.
+- Tests for the completion of builders, matchers, names and keys.
+- `FuzzPaneProgram` also writes and completes each text.
+
+Decisions:
+- The key is `ctrl+s`. It opens a line with `w NAME.star`, as in Vim. `w!`
+  replaces a file that the pane did not write, or that changed after that.
+- `ctrl+s` in the editor writes the text in the editor. If the text does not
+  run, the editor opens again with the error.
+- The volatile list is `volatileKeys` in `internal/plan/starlark/write.go`: IDs,
+  processes and the ports of clients, with their names from the OpenTelemetry
+  conventions. A program can use `exists()` and `var()` on such a key.
+- The writer finds IDs and timestamps in the text and in the plan. Thus it also
+  finds a value that the program puts together from parts.
+- A number is a timestamp if it is a Unix time from 2020 to 2035. This range
+  does not have 1073741824 or 2147483648, which are frequent sizes.
+- A change of the program and a change back is no change. A copy of a pane
+  starts with no change.
+- `--tui` and `-e` can be used together now. If the file has no pane, praytel
+  shows the default panes.
+
+Limits:
+- A text of 16 digits, for example a card number, is refused as a span ID.
+- `--tui -e` with a file of checks is an error, because the checks print to the
+  terminal. The file of a pane of checks is for `praytel -e`.
+- Praytel does not ask when you quit with a changed program.
+
 ## Review decisions
 
 These decisions came from the review of
