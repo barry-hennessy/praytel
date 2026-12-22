@@ -125,19 +125,7 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 	case Either:
 		return union(EvalEnv(e.L, t, env), EvalEnv(e.R, t, env))
 	case Inter:
-		l, r := EvalEnv(e.L, t, env), EvalEnv(e.R, t, env)
-		out := empty()
-		for id := range l.Spans {
-			if r.Spans[id] {
-				out.Spans[id] = true
-			}
-		}
-		for id := range l.Logs {
-			if r.Logs[id] {
-				out.Logs[id] = true
-			}
-		}
-		return out
+		return inter(EvalEnv(e.L, t, env), EvalEnv(e.R, t, env))
 	case Not:
 		x := EvalEnv(e.X, t, env)
 		out := empty()
@@ -148,23 +136,28 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 		}
 		return out
 	case Child:
-		return t.related(e.Parent, e.Kid, env, func(sp *projection.Span, anchors map[string]bool) bool {
-			return anchors[sp.ParentID]
+		return t.related(e.Parent, e.Kid, env, func(anchors map[string]bool) keepFn {
+			return func(sp *projection.Span) bool { return anchors[sp.ParentID] }
 		})
 	case Desc:
-		return t.related(e.Anc, e.Kid, env, func(sp *projection.Span, anchors map[string]bool) bool {
-			return t.hasAncestor(sp, anchors)
+		return t.related(e.Anc, e.Kid, env, func(anchors map[string]bool) keepFn {
+			return func(sp *projection.Span) bool { return t.hasAncestor(sp, anchors) }
 		})
 	case After:
-		return t.related(e.Prev, e.Next, env, func(sp *projection.Span, prev map[string]bool) bool {
-			for id := range prev {
-				if p := t.spans[id]; p != nil && p.ID != sp.ID && p.ParentID == sp.ParentID &&
-					!p.Start.IsZero() && p.Start.Before(sp.Start) {
-					return true
-				}
-			}
-			return false
-		})
+		return t.related(e.Prev, e.Next, env, t.laterThan)
+	case Above:
+		return t.relating(e.X, e.Below, env, t.above)
+	case Before:
+		return t.relating(e.X, e.Later, env, t.earlierThan)
+	case Within:
+		x := EvalEnv(e.X, t, env)
+		return Result{Spans: t.withBelow(x.Spans), Logs: x.Logs}
+	case Between:
+		from, to := EvalEnv(e.From, t, env), EvalEnv(e.To, t, env)
+		return inter(
+			Result{Spans: t.withBelow(from.Spans), Logs: from.Logs},
+			Result{Spans: t.withAbove(to.Spans), Logs: to.Logs},
+		)
 	case Count:
 		x := EvalEnv(e.X, t, env)
 		n := len(x.Spans)
@@ -179,25 +172,70 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 	return empty()
 }
 
+// keepFn reports whether a relation keeps an item, given its span.
+type keepFn = func(*projection.Span) bool
+
 // related is the items of kid whose span stands in rel to a span of
 // anchor. If anchor binds variables that kid uses, kid is evaluated once for
 // each anchor span, with that span's values.
-func (t *Trace) related(anchor, kid Expr, env Env, rel func(*projection.Span, map[string]bool) bool) Result {
+func (t *Trace) related(anchor, kid Expr, env Env, rel func(anchors map[string]bool) keepFn) Result {
 	sel, ok := anchor.(Select)
 	if !ok || sel.Kind != KindSpan || !bindsFor(sel, kid, env) {
-		anchors := EvalEnv(anchor, t, env).Spans
-		return t.keep(EvalEnv(kid, t, env), func(sp *projection.Span) bool { return rel(sp, anchors) })
+		return t.keep(EvalEnv(kid, t, env), rel(EvalEnv(anchor, t, env).Spans))
 	}
 	out := empty()
 	for id, sp := range t.spans {
-		bound, ok := BindSpan(sel, sp, t, env)
-		if !ok {
-			continue
+		if bound, ok := BindSpan(sel, sp, t, env); ok {
+			out = union(out, t.keep(EvalEnv(kid, t, bound), rel(map[string]bool{id: true})))
 		}
-		one := map[string]bool{id: true}
-		out = union(out, t.keep(EvalEnv(kid, t, bound), func(s *projection.Span) bool { return rel(s, one) }))
 	}
 	return out
+}
+
+// relating is related from the other side: the items of anchor whose span
+// stands in rel to a span of kid. A variable goes the same way, from anchor
+// to kid.
+func (t *Trace) relating(anchor, kid Expr, env Env, rel func(kids map[string]bool) keepFn) Result {
+	sel, ok := anchor.(Select)
+	if !ok || sel.Kind != KindSpan || !bindsFor(sel, kid, env) {
+		return t.keep(EvalEnv(anchor, t, env), rel(EvalEnv(kid, t, env).Spans))
+	}
+	out := empty()
+	for id, sp := range t.spans {
+		if bound, ok := BindSpan(sel, sp, t, env); ok && rel(EvalEnv(kid, t, bound).Spans)(sp) {
+			out.Spans[id] = true
+		}
+	}
+	return out
+}
+
+// laterThan keeps the spans with an earlier sibling in prev.
+func (t *Trace) laterThan(prev map[string]bool) keepFn {
+	first := map[string]time.Time{} // parent → the first start
+	for id := range prev {
+		p := t.spans[id]
+		if p == nil || p.Start.IsZero() {
+			continue
+		}
+		if at, ok := first[p.ParentID]; !ok || p.Start.Before(at) {
+			first[p.ParentID] = p.Start
+		}
+	}
+	return func(sp *projection.Span) bool {
+		at, ok := first[sp.ParentID]
+		return ok && at.Before(sp.Start)
+	}
+}
+
+// earlierThan keeps the spans with a later sibling in next.
+func (t *Trace) earlierThan(next map[string]bool) keepFn {
+	last := map[string]time.Time{} // parent → the last start
+	for id := range next {
+		if n := t.spans[id]; n != nil && n.Start.After(last[n.ParentID]) {
+			last[n.ParentID] = n.Start
+		}
+	}
+	return func(sp *projection.Span) bool { return !sp.Start.IsZero() && sp.Start.Before(last[sp.ParentID]) }
 }
 
 // bindsFor reports whether sel binds a variable that kid uses and env does
@@ -269,6 +307,21 @@ func bind(p Pred, get func(Field) (domain.Value, bool), env Env) bool {
 }
 
 func empty() Result { return Result{Spans: map[string]bool{}, Logs: map[string]bool{}} }
+
+func inter(a, b Result) Result {
+	out := empty()
+	for id := range a.Spans {
+		if b.Spans[id] {
+			out.Spans[id] = true
+		}
+	}
+	for id := range a.Logs {
+		if b.Logs[id] {
+			out.Logs[id] = true
+		}
+	}
+	return out
+}
 
 func union(a, b Result) Result {
 	out := empty()

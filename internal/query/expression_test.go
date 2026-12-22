@@ -67,6 +67,12 @@ func TestEvalExpressions(t *testing.T) {
 		// Order among siblings.
 		{"req", `span(name = "query").after(span(name = "auth"))`, "q1 q2"},
 		{"req", `span(name = "auth").after(span(name = "query"))`, "auth"},
+		{"req", `span(name = "query").before(span(name = "auth"))`, "q3"},
+		{"req", `span(name = "auth").before(span(name = "query"))`, "auth"},
+		{"req", `span(name = "auth").before(span(name = "auth"))`, ""},
+		// The upper or earlier side binds, whichever side is selected from.
+		{"ok1", `span(attrs = {"input": var("x")}) << span(attrs = {"output": var("x") * 2})`, "test"},
+		{"bad", `span(attrs = {"input": var("x")}) << span(attrs = {"output": var("x") * 2})`, ""},
 	}
 	for _, c := range cases {
 		if got := spans(query.Eval(build(t, c.query), traces[c.trace])); got != c.want {
@@ -80,6 +86,9 @@ func TestCheckVars(t *testing.T) {
 		`span(attrs = {"input": var("x")}) >> span(attrs = {"output": var("x") * 2})`,
 		`span(attrs = {"output": var("x")}).child_of(span(attrs = {"input": var("x")}))`,
 		`span(attrs = {"output": var("x")}).after(span(attrs = {"input": var("x")}))`,
+		`span(attrs = {"input": var("x")}) << span(attrs = {"output": var("x")})`,
+		`span(attrs = {"input": var("x")}).before(span(attrs = {"output": var("x")}))`,
+		`span(attrs = {"a": var("x")}) >> within(span(attrs = {"b": var("x")}))`,
 		`span(attrs = {"a": var("x"), "b": var("y")}) >> span(attrs = {"c": var("x") + var("y")})`,
 		`span(attrs = {"a": var("x")}) >> (span(attrs = {"b": var("y")}) >> span(attrs = {"c": var("x") + var("y")}))`,
 		`span(attrs = {"a": eq(var("x")) | eq(var("x"))}) >> span(attrs = {"c": var("x")})`,
@@ -101,6 +110,11 @@ func TestCheckVars(t *testing.T) {
 		`span(attrs = {"a": eq(var("x")) | eq(1)}) >> span(attrs = {"c": var("x")})`: "x",
 		// A log selection binds nothing.
 		`log(attrs = {"a": var("x")}) >> span(attrs = {"c": var("x")})`: "x",
+		// The lower or later side binds nothing.
+		`span(attrs = {"a": var("x")}) << (span(attrs = {"b": var("y")}) & span())`: "y",
+		`span(attrs = {"a": var("x") + 1}).before(span(attrs = {"b": var("x")}))`:   "x",
+		// A shorthand is more than one selection.
+		`within(span(attrs = {"a": var("x")})) >> span(attrs = {"c": var("x")})`: "x",
 		// Bound, but nothing uses it.
 		`span(attrs = {"a": var("x"), "b": var("z")}) >> span(attrs = {"c": var("x")})`: "z",
 	}
@@ -169,6 +183,34 @@ func TestFieldValue(t *testing.T) {
 	for _, scope := range []string{"span", "trace"} {
 		if got, ok := query.FieldValue(open.Span("s"), open, field(scope, "duration")); ok {
 			t.Errorf("a running span has a %s duration, %q", scope, got)
+		}
+	}
+}
+
+// A variable that an outer relation binds is there for every operator
+// inside it.
+func TestAVariableReachesNestedOperators(t *testing.T) {
+	f := projection.New()
+	for i, id := range []string{"root", "mid", "leaf", "late"} {
+		f.Apply(domain.SpanUpserted{TraceID: "t", SpanID: id, Name: id, StartTime: at(i), EndTime: at(9),
+			Attributes: []domain.Attr{attr("n", domain.Int64Value(int64(i+1)))}}) // root 1, mid 2, leaf 3, late 4
+	}
+	for child, parent := range map[string]string{"mid": "root", "leaf": "mid", "late": "mid"} {
+		f.Apply(domain.SpanParentLinked{TraceID: "t", SpanID: child, ParentSpanID: parent})
+	}
+	tr := query.TraceOf(f, "t")
+	for inner, want := range map[string]string{ // what x + k selects below the root, whose x is 1
+		`span() << span(attrs = {"n": var("x") + 2})`:                                             "mid",
+		`span().before(span(attrs = {"n": var("x") + 3}))`:                                        "leaf",
+		`span().after(span(attrs = {"n": var("x") + 2}))`:                                         "late",
+		`within(span(attrs = {"n": var("x") + 1}))`:                                               "late leaf mid",
+		`between(span(attrs = {"n": var("x") + 1}), span(attrs = {"n": var("x") + 2}))`:           "leaf mid",
+		`count(span(attrs = {"n": var("x") + 1}) >> span(), at_least = 2)`:                        "late leaf",
+		`~span(attrs = {"n": var("x") + 1}) & span().child_of(span(attrs = {"n": var("x") + 1}))`: "late leaf",
+	} {
+		e := build(t, `span(attrs = {"n": var("x")}, name = "root") >> (`+inner+`)`)
+		if got := spans(query.Eval(e, tr)); got != want {
+			t.Errorf("%s: got %q, want %q", inner, got, want)
 		}
 	}
 }

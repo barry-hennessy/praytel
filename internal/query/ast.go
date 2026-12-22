@@ -59,6 +59,19 @@ type (
 	// After is Next.after(Prev): the items of Next whose span has an earlier
 	// sibling (same parent, earlier start) in Prev.
 	After struct{ Prev, Next Expr }
+	// Above is X << Below: the items of X whose span is an ancestor of a
+	// span in Below.
+	Above struct{ X, Below Expr }
+	// Before is X.before(Later): the items of X whose span has a later
+	// sibling (same parent, later start) in Later.
+	Before struct{ X, Later Expr }
+	// Within is within(X), which is X | X >> span(): the items of X and the
+	// spans below them.
+	Within struct{ X Expr }
+	// Between is between(From, To), which is within(From) & (To | span() <<
+	// To): the spans from an item of From down to an item of To, both ends
+	// included.
+	Between struct{ From, To Expr }
 	// Count is count(X, at_least = N) for the Op Ge, at_most for Le and
 	// exactly for Eq: the items of X if the trace has that many of them;
 	// otherwise none.
@@ -69,15 +82,50 @@ type (
 	}
 )
 
-func (After) expr()  {}
-func (Count) expr()  {}
-func (Select) expr() {}
-func (Both) expr()   {}
-func (Either) expr() {}
-func (Inter) expr()  {}
-func (Not) expr()    {}
-func (Child) expr()  {}
-func (Desc) expr()   {}
+func (After) expr()   {}
+func (Count) expr()   {}
+func (Select) expr()  {}
+func (Both) expr()    {}
+func (Either) expr()  {}
+func (Inter) expr()   {}
+func (Not) expr()     {}
+func (Child) expr()   {}
+func (Desc) expr()    {}
+func (Above) expr()   {}
+func (Before) expr()  {}
+func (Within) expr()  {}
+func (Between) expr() {}
+
+// Parts are the queries that e is made of, none for a Select.
+func Parts(e Expr) []Expr {
+	switch e := e.(type) {
+	case Both:
+		return []Expr{e.L, e.R}
+	case Either:
+		return []Expr{e.L, e.R}
+	case Inter:
+		return []Expr{e.L, e.R}
+	case Not:
+		return []Expr{e.X}
+	case Child:
+		return []Expr{e.Parent, e.Kid}
+	case Desc:
+		return []Expr{e.Anc, e.Kid}
+	case After:
+		return []Expr{e.Prev, e.Next}
+	case Above:
+		return []Expr{e.X, e.Below}
+	case Before:
+		return []Expr{e.X, e.Later}
+	case Within:
+		return []Expr{e.X}
+	case Between:
+		return []Expr{e.From, e.To}
+	case Count:
+		return []Expr{e.X}
+	}
+	return nil
+}
 
 // Pred is a condition on one record.
 type Pred interface{ pred() }

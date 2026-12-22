@@ -78,6 +78,14 @@ func format(e query.Expr, outer int) string {
 		return format(e.Kid, precPrimary) + ".child_of(" + Format(e.Parent) + ")"
 	case query.After:
 		return format(e.Next, precPrimary) + ".after(" + Format(e.Prev) + ")"
+	case query.Above:
+		return binary(format, e.X, "<<", e.Below, precShift, outer)
+	case query.Before:
+		return format(e.X, precPrimary) + ".before(" + Format(e.Later) + ")"
+	case query.Within:
+		return "within(" + Format(e.X) + ")"
+	case query.Between:
+		return "between(" + FormatAll(e.From, e.To) + ")"
 	case query.Count:
 		return fmt.Sprintf("count(%s, %s = %d)", Format(e.X), boundNames[e.Op], e.N)
 	}

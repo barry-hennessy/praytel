@@ -231,6 +231,10 @@ Use these operators to make a new selection:
 | `a >> b` | The items in `b` that are below an item in `a`. |
 | `b.child_of(a)` | The items in `b` whose parent is in `a`. |
 | `b.after(a)` | The items in `b` that have an earlier sibling in `a`. |
+| `a << b` | The items in `a` with an item of `b` below them. |
+| `a.before(b)` | The items in `a` that have a later sibling in `b`. |
+| `within(a)` | `a \| a >> span()` |
+| `between(a, b)` | `within(a) & (b \| span() << b)` |
 | `both(a, b)` | The items of `a` and of `b`, if the trace has items of the two. |
 | `count(a, at_least = n)` | The items of `a`, if the trace has that number of them. `at_most` and `exactly` are also bounds. |
 
