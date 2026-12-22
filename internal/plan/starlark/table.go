@@ -2,7 +2,6 @@ package starlark
 
 import (
 	"fmt"
-	"strings"
 
 	sl "go.starlark.net/starlark"
 
@@ -37,6 +36,5 @@ func (c *compiler) tableFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []
 	q := selection.Format(e)
 	return &part{
 		view: &plan.View{Kind: plan.ViewTable, Select: q, Columns: columns},
-		desc: []string{fmt.Sprintf("table(%s, columns = [%s])", q, strings.Join(columns, ", "))},
 	}, nil
 }

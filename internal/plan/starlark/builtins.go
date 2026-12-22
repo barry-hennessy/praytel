@@ -23,7 +23,6 @@ type part struct {
 	emit   plan.Trigger
 	sink   *plan.Sink
 	exit   bool
-	desc   []string
 }
 
 var (
@@ -31,7 +30,11 @@ var (
 	_ sl.HasBinary = (*part)(nil)
 )
 
-func (p *part) String() string        { return strings.Join(p.desc, " | ") }
+// String is the text that makes the part.
+func (p *part) String() string {
+	return formatParts(p.stages, p.view, p.emit, p.sink, p.exit)
+}
+
 func (p *part) Type() string          { return "output" }
 func (p *part) Freeze()               {}
 func (p *part) Hash() (uint32, error) { return 0, errors.New("unhashable: output") }
@@ -66,7 +69,6 @@ func join(a, b *part) (*part, error) {
 		env:    a.env,
 		stages: slices.Concat(a.stages, b.stages),
 		exit:   a.exit || b.exit,
-		desc:   slices.Concat(a.desc, b.desc),
 	}
 	var err error
 	if out.view, err = one("view", a.view, b.view); err != nil {
@@ -143,17 +145,17 @@ func (c *compiler) builtins() sl.StringDict {
 		"where":    c.builtin("where", c.whereFn),
 
 		// Triggers.
-		"each":    &part{env: c.env, emit: plan.Each, desc: []string{"each"}},
-		"tick":    &part{env: c.env, emit: plan.Tick, desc: []string{"tick"}},
-		"settled": &part{env: c.env, emit: plan.Settled, desc: []string{"settled"}},
-		"final":   &part{env: c.env, emit: plan.Final, desc: []string{"final"}},
+		"each":    &part{env: c.env, emit: plan.Each},
+		"tick":    &part{env: c.env, emit: plan.Tick},
+		"settled": &part{env: c.env, emit: plan.Settled},
+		"final":   &part{env: c.env, emit: plan.Final},
 
 		// Sinks.
-		"stdout": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStdout}, desc: []string{"stdout"}},
-		"stderr": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStderr}, desc: []string{"stderr"}},
+		"stdout": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStdout}},
+		"stderr": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStderr}},
 		"file":   c.builtin("file", fileFn),
 		"pane":   c.builtin("pane", paneFn),
-		"exit":   &part{env: c.env, exit: true, desc: []string{"exit"}},
+		"exit":   &part{env: c.env, exit: true},
 
 		// Statements.
 		"output": c.builtin("output", outputFn),
@@ -188,7 +190,7 @@ func viewFn(kind string) builtinFn {
 		if err := sl.UnpackArgs(b.Name(), args, kwargs); err != nil {
 			return nil, err
 		}
-		return &part{view: &plan.View{Kind: kind}, desc: []string{kind + "()"}}, nil
+		return &part{view: &plan.View{Kind: kind}}, nil
 	}
 }
 
@@ -221,7 +223,6 @@ func snapshotFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (
 	}
 	return &part{
 		view: &plan.View{Kind: plan.ViewSnapshot, Sections: sections, Logs: logs},
-		desc: []string{fmt.Sprintf("snapshot(%s)", strings.Join(sections, ", "))},
 	}, nil
 }
 
@@ -230,14 +231,14 @@ func attrsFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "globs?", &globs); err != nil {
 		return nil, err
 	}
-	return &part{stages: []plan.Stage{{Kind: plan.StageAttrs, Globs: globs}}, desc: []string{fmt.Sprintf("attrs(%q)", globs)}}, nil
+	return &part{stages: []plan.Stage{{Kind: plan.StageAttrs, Globs: globs}}}, nil
 }
 
 func noAttrsFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 	if err := sl.UnpackArgs(b.Name(), args, kwargs); err != nil {
 		return nil, err
 	}
-	return &part{stages: []plan.Stage{{Kind: plan.StageNoAttrs}}, desc: []string{"no_attrs()"}}, nil
+	return &part{stages: []plan.Stage{{Kind: plan.StageNoAttrs}}}, nil
 }
 
 func fileFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
@@ -245,7 +246,7 @@ func fileFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.V
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "path", &p); err != nil {
 		return nil, err
 	}
-	return &part{sink: &plan.Sink{Kind: plan.SinkFile, Path: p}, desc: []string{fmt.Sprintf("file(%q)", p)}}, nil
+	return &part{sink: &plan.Sink{Kind: plan.SinkFile, Path: p}}, nil
 }
 
 func paneFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
@@ -253,7 +254,7 @@ func paneFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.V
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "name", &name); err != nil {
 		return nil, err
 	}
-	return &part{sink: &plan.Sink{Kind: plan.SinkTUI, Pane: name}, desc: []string{fmt.Sprintf("pane(%q)", name)}}, nil
+	return &part{sink: &plan.Sink{Kind: plan.SinkTUI, Pane: name}}, nil
 }
 
 // output(*outputs) declares outputs from a script with statements.

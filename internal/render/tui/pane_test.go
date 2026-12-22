@@ -81,7 +81,8 @@ func TestPaneStagesApplyToThatPaneOnly(t *testing.T) {
 
 func TestDefaultPanesAreTreeThenGraph(t *testing.T) {
 	m := NewModel(nil, nil)
-	if len(m.panes) != 2 || m.panes[0].Kind != PaneTree || m.panes[1].Kind != PaneGraph || m.view != viewTree {
+	if len(m.panes) != 2 || m.panes[0].Kind != PaneTree || m.panes[1].Kind != PaneGraph || m.view != viewTree ||
+		m.panes[0].Program != "tree()" || m.panes[1].Program != "graph()" {
 		t.Fatalf("panes %+v view %d", m.panes, m.view)
 	}
 	m = NewModel(nil, nil).WithPanes(nil)
