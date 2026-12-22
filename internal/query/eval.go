@@ -85,6 +85,20 @@ func (t *Trace) Logs() []*projection.Log { return t.logs }
 // Span is the selectable span with this ID, or nil.
 func (t *Trace) Span(id string) *projection.Span { return t.spans[id] }
 
+// Root is the first span of the trace that has no parent in it, or nil.
+func (t *Trace) Root() *projection.Span {
+	var root *projection.Span
+	for _, sp := range t.spans {
+		if t.spans[sp.ParentID] != nil {
+			continue
+		}
+		if root == nil || sp.Start.Before(root.Start) || sp.Start.Equal(root.Start) && sp.ID < root.ID {
+			root = sp
+		}
+	}
+	return root
+}
+
 // Duration is from the first span's start to the last span's end.
 func (t *Trace) Duration() (time.Duration, bool) {
 	if !t.hasDuration {
@@ -394,6 +408,15 @@ func MatchSpan(p Pred, sp *projection.Span) bool {
 	return matchEnv(p, func(f Field) (domain.Value, bool) { return spanField(sp, nil, f) }, nil)
 }
 
+// Holds reports whether p holds for a span of the trace, with the variables
+// of env bound.
+func (t *Trace) Holds(p Pred, sp *projection.Span, env Env) bool {
+	return matchEnv(p, func(f Field) (domain.Value, bool) { return spanField(sp, t, f) }, env)
+}
+
+// Value is a span's value of a field, and whether it has one.
+func (t *Trace) Value(sp *projection.Span, f Field) (domain.Value, bool) { return spanField(sp, t, f) }
+
 // MatchLog reports whether p holds for l.
 func MatchLog(p Pred, l *projection.Log) bool {
 	return matchEnv(p, func(f Field) (domain.Value, bool) { return logField(l, f) }, nil)
@@ -464,6 +487,10 @@ func matchEnv(p Pred, get func(Field) (domain.Value, bool), env Env) bool {
 	}
 	return false
 }
+
+// Value is the result of the arithmetic with the variables of env, and
+// whether they are all bound.
+func (e *Expression) Value(env Env) (domain.Value, bool) { return evalExpression(e, env) }
 
 // evalExpression computes arithmetic. A bare variable keeps its type; any
 // operator works on numbers (durations are nanoseconds).

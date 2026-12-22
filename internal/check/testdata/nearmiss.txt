@@ -1,0 +1,81 @@
+praytel: check exactly(1, span(name = "Gateway.Charge", status = "error")): FAIL
+  0 matched, want exactly 1
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1001"}
+    status: want "error", got "ok"
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1002"}
+    status: want "error", got "ok"
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1003"}
+    status: want "error", got "ok"
+praytel: check a slow declined charge: FAIL
+  nothing matched span(name = "Gateway.Charge", status = "error", duration = longer_than("1s"), attrs = {"card.type": match("amex|visa")})
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1001"}
+    status: want "error", got "ok"
+    duration: want longer_than("1s"), got "10ms"
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1002"}
+    status: want "error", got "ok"
+    duration: want longer_than("1s"), got "10ms"
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1003"}
+    status: want "error", got "ok"
+    attrs["card.type"]: want match("amex|visa"), got nothing
+praytel: check each order has a quick charge: FAIL
+  trace trace-A-1003 revision 8: Orders.Create (web) has 0
+  trace trace-A-1004 revision 5: Orders.Create (web) has 0
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1003"}
+    duration: want shorter_than("1s"), got "2s"
+praytel: check each charge has a card: FAIL
+  trace trace-A-1003 revision 8: Gateway.Charge (charge)
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1003"}
+    attrs["card.type"]: want exists(), got nothing
+praytel: check a variable: FAIL
+  trace trace-A-1001 revision 8: Orders.Create (web) has 0
+  trace trace-A-1002 revision 8: Orders.Create (web) has 0
+  trace trace-A-1003 revision 8: Orders.Create (web) has 0
+  trace trace-A-1004 revision 5: Orders.Create (web) has 0
+  near miss checkout/Orders.Place in trace web/Orders.Create{order.id="A-1001"}
+    attrs["order"]: want var("o") = "A-1001", got nothing
+  near miss checkout/Orders.Place in trace web/Orders.Create{order.id="A-1002"}
+    attrs["order"]: want var("o") = "A-1002", got nothing
+  near miss checkout/Orders.Place in trace web/Orders.Create{order.id="A-1003"}
+    attrs["order"]: want var("o") = "A-1003", got nothing
+praytel: check arithmetic: FAIL
+  trace trace-A-1001 revision 8: Orders.Place (place) has 0
+  trace trace-A-1002 revision 8: Orders.Place (place) has 0
+  trace trace-A-1003 revision 8: Orders.Place (place) has 0
+  trace trace-A-1004 revision 5: Orders.Place (place) has 0
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1001"}
+    attrs["units"]: want var("n") * 2 = 2, got nothing
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1002"}
+    attrs["units"]: want var("n") * 2 = 4, got nothing
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1003"}
+    attrs["units"]: want var("n") * 2 = 6, got nothing
+praytel: check an anchor that never matched: FAIL
+  check never exercised: span(name = "Orders.Place", status = "error") matched nothing
+  near miss checkout/Orders.Place in trace web/Orders.Create{order.id="A-1001"}
+    status: want "error", got "ok"
+  near miss checkout/Orders.Place in trace web/Orders.Create{order.id="A-1002"}
+    status: want "error", got "ok"
+  near miss checkout/Orders.Place in trace web/Orders.Create{order.id="A-1003"}
+    status: want "error", got "ok"
+praytel: check no identity: FAIL
+  nothing matched span(status = "error")
+  no candidate
+praytel: check any name but one: FAIL
+  nothing matched span(name = ~eq("Refund"), status = "error")
+  no candidate
+praytel: check about another span: FAIL
+  trace trace-A-1001 revision 8: Gateway.Charge (charge)
+  trace trace-A-1002 revision 8: Gateway.Charge (charge)
+  trace trace-A-1003 revision 8: Gateway.Charge (charge)
+  no candidate
+praytel: check what the selection matches: FAIL
+  3 matched, want at least 5
+  no candidate
+praytel: check no such name: FAIL
+  nothing matched span(name = "Refund", status = "error")
+  no candidate
+praytel: check too many, not too few: FAIL
+  trace trace-A-1001 revision 8: Gateway.Charge (charge)
+  trace trace-A-1002 revision 8: Gateway.Charge (charge)
+  trace trace-A-1003 revision 8: Gateway.Charge (charge)
+praytel: check a log: FAIL
+  nothing matched log(body = contains("refund"))

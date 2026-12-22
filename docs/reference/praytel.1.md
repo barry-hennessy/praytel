@@ -352,6 +352,22 @@ was not all read. `--format=ndjson` reports one JSON object per judged trace
 (`check`, `trace_id`, `revision`, `outcome`, `evidence`,
 `incomplete_reasons`) and one for the run.
 
+A check that found too few spans says which spans came close. A near miss has
+the name, service and component that the check asks for, and differs in
+another field:
+
+```
+praytel: check exactly(1, span(name = "Gateway.Charge", status = "error")): FAIL
+  0 matched, want exactly 1
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1001"}
+    status: want "error", got "ok"
+```
+
+At most three are shown, the closest first; `no candidate` means that no span
+has that name, or that the selection gives none. NDJSON has them as
+`near_misses` on the record of the run. Traces that were evicted are not
+searched.
+
 Loops and functions make table tests:
 
 ```python
