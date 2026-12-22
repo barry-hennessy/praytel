@@ -206,7 +206,7 @@ func Contents(r projection.Reader) string {
 // spans above or below it.
 func IsStructural(e query.Expr) bool {
 	switch e.(type) {
-	case query.Child, query.Desc, query.Above, query.Within, query.Between:
+	case query.Child, query.Desc, query.Above, query.Within, query.Path, query.Between:
 		return true
 	}
 	return slices.ContainsFunc(query.Parts(e), IsStructural)

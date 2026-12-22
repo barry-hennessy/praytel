@@ -87,6 +87,7 @@ func TestBuildersMakeTheirTrees(t *testing.T) {
 		A + " << " + B:                   query.Above{X: a, Below: b},
 		A + ".before(" + B + ")":         query.Before{X: a, Later: b},
 		"within(" + A + ")":              query.Within{X: a},
+		"path(" + A + ")":                query.Path{X: a},
 		"between(" + A + ", " + B + ")":  query.Between{From: a, To: b},
 		"both(" + A + ", " + B + ")":     query.Both{L: a, R: b},
 		"count(" + A + ", at_least = 2)": query.Count{X: a, Op: query.Ge, N: 2},
@@ -228,6 +229,8 @@ func (c calls) expr(e query.Expr) string {
 		return c.expr(e.X) + ".before(" + c.expr(e.Later) + ")"
 	case query.Within:
 		return "within(" + c.expr(e.X) + ")"
+	case query.Path:
+		return "path(" + c.expr(e.X) + ")"
 	case query.Between:
 		return "between(end = " + c.expr(e.To) + ", start = " + c.expr(e.From) + ")"
 	case query.Desc:

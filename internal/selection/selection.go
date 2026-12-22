@@ -39,7 +39,8 @@ func (v *Env) Builtins() sl.StringDict {
 		"span":    v.selectorFn(query.KindSpan),
 		"log":     v.selectorFn(query.KindLog),
 		"both":    v.twoFn("a", "b", func(a, b query.Expr) query.Expr { return query.Both{L: a, R: b} }),
-		"within":  v.withinFn,
+		"within":  v.oneFn(func(a query.Expr) query.Expr { return query.Within{X: a} }),
+		"path":    v.oneFn(func(a query.Expr) query.Expr { return query.Path{X: a} }),
 		"between": v.twoFn("start", "end", func(a, b query.Expr) query.Expr { return query.Between{From: a, To: b} }),
 		"count":   v.countFn,
 
@@ -207,17 +208,20 @@ func (v *Env) twoFn(first, second string, make func(a, b query.Expr) query.Expr)
 	}
 }
 
-// within(a): the items of a and the spans below them.
-func (v *Env) withinFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
-	var x sl.Value
-	if err := sl.UnpackArgs(b.Name(), args, kwargs, "selection", &x); err != nil {
-		return nil, err
+// oneFn is a builder of one selection: within(a), the items of a and the
+// spans below them, and path(a), which has the spans above them too.
+func (v *Env) oneFn(make func(a query.Expr) query.Expr) builtinFn {
+	return func(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+		var x sl.Value
+		if err := sl.UnpackArgs(b.Name(), args, kwargs, "selection", &x); err != nil {
+			return nil, err
+		}
+		s, err := v.of(b.Name(), x)
+		if err != nil {
+			return nil, err
+		}
+		return v.selection(make(s.Expr), s)
 	}
-	s, err := v.of(b.Name(), x)
-	if err != nil {
-		return nil, err
-	}
-	return v.selection(query.Within{X: s.Expr}, s)
 }
 
 // count(s, at_least = , at_most = , exactly = ): the items of s, in a trace

@@ -154,6 +154,9 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 	case Within:
 		x := EvalEnv(e.X, t, env)
 		return Result{Spans: t.withBelow(x.Spans), Logs: x.Logs}
+	case Path:
+		x := EvalEnv(e.X, t, env)
+		return Result{Spans: t.path(x.Spans), Logs: x.Logs}
 	case Between:
 		from, to := EvalEnv(e.From, t, env), EvalEnv(e.To, t, env)
 		return inter(

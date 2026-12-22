@@ -2,26 +2,45 @@ package stage
 
 import (
 	"iter"
+	"maps"
 
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
 )
 
-// Where keeps what a query selects. As a lens it is the "path" view: each
-// selected span with its ancestors and descendants, and the logs on them
-// (for a log query, only the selected logs). On events, only a query that
-// one log decides (see query.RecordLocal) can filter: it drops the logs it
-// does not select and passes everything else. Plan validation sends any
-// other query to views that read the projection.
+// Where keeps what a query selects, and no other span. As a lens it shows
+// the selected spans, each below its nearest selected ancestor, and the logs
+// on them; if single logs are what the query selects, only those logs. A
+// query such as path(m) selects more spans, to show a match in its place.
+//
+// On events, only a query that one log decides (see query.RecordLocal) can
+// filter: it drops the logs it does not select and passes everything else.
+// Plan validation sends any other query to views that read the projection.
 func Where(e query.Expr) Stage {
 	k, local := query.RecordLocal(e)
-	return &where{e: e, logLocal: local && k == query.KindLog}
+	return &where{e: e, logLocal: local && k == query.KindLog, onlyLogs: picksLogs(e)}
+}
+
+// picksLogs reports whether e selects single logs, on their own or with the
+// spans around them.
+func picksLogs(e query.Expr) bool {
+	switch e := e.(type) {
+	case query.Path:
+		return picksLogs(e.X)
+	case query.Within:
+		return picksLogs(e.X)
+	}
+	k, local := query.RecordLocal(e)
+	return local && k == query.KindLog
 }
 
 type where struct {
-	e        query.Expr
+	e query.Expr
+	// logLocal is true for a query that one log decides. onlyLogs is true
+	// for such a query and for the spans around it.
 	logLocal bool
+	onlyLogs bool
 	dropped  map[string]bool
 }
 
@@ -64,9 +83,15 @@ type whereReader struct {
 	projection.Reader
 	w       *where
 	version int
-	spans   map[domain.SpanKey]bool
-	logs    map[string]bool
-	traces  map[string]bool
+	// spans are the spans on show, as they show: a span whose parent is
+	// hidden is a copy (see reconnect).
+	spans  map[domain.SpanKey]*projection.Span
+	logs   map[string]bool
+	traces map[string]bool
+	// above and walk are what reconnect works with, kept from one refresh
+	// to the next so that it does not make them again.
+	above map[domain.SpanKey]nearest
+	walk  []domain.SpanKey
 }
 
 func (r *whereReader) refresh() {
@@ -74,14 +99,14 @@ func (r *whereReader) refresh() {
 		return
 	}
 	r.version = r.Version()
-	r.spans = map[domain.SpanKey]bool{}
+	r.spans = map[domain.SpanKey]*projection.Span{}
 	r.logs = map[string]bool{}
 	r.traces = map[string]bool{}
 	holders := map[domain.SpanKey]bool{}
 	for id, t := range query.TracesOf(r.Reader) {
 		res := query.Eval(r.w.e, t)
-		for spanID := range t.Path(res) {
-			r.spans[domain.SpanKey{TraceID: id, SpanID: spanID}] = true
+		for spanID := range res.Spans {
+			r.spans[domain.SpanKey{TraceID: id, SpanID: spanID}] = t.Span(spanID)
 			r.traces[id] = true
 		}
 		for logID := range res.Logs {
@@ -95,38 +120,107 @@ func (r *whereReader) refresh() {
 				continue
 			}
 			key := domain.SpanKey{TraceID: l.TraceID, SpanID: l.SpanID}
-			if sp := r.Reader.Span(l.TraceID, l.SpanID); sp != nil && (sp.Synthetic || sp.Declared) && !r.spans[key] {
-				r.spans[key] = true
+			if sp := r.Reader.Span(l.TraceID, l.SpanID); sp != nil && (sp.Synthetic || sp.Declared) && r.spans[key] == nil {
+				r.spans[key] = sp
 				r.traces[l.TraceID] = true
 				holders[key] = true
 			}
 		}
 	}
-	if !r.w.logLocal {
+	r.reconnect()
+	if !r.w.onlyLogs {
 		// The logs of the spans on show. A stand-in span is on show for
 		// its selected logs only.
 		for l := range r.Reader.Logs() {
 			key := domain.SpanKey{TraceID: l.TraceID, SpanID: l.SpanID}
-			if r.spans[key] && !holders[key] {
+			if r.spans[key] != nil && !holders[key] {
 				r.logs[l.ID] = true
 			}
 		}
 	}
 }
 
+// reconnect puts each span whose parent is hidden below its nearest ancestor
+// on show, and marks it. With no ancestor on show the span is a root. Where
+// the way up meets a span that never arrived, or a cycle, the span keeps the
+// parent it has, so that a view still reports what is missing.
+func (r *whereReader) reconnect() {
+	copies := map[domain.SpanKey]*projection.Span{}
+	if r.above == nil {
+		r.above = map[domain.SpanKey]nearest{}
+	}
+	clear(r.above)
+	for key, sp := range r.spans {
+		parent := domain.SpanKey{TraceID: key.TraceID, SpanID: sp.ParentID}
+		if sp.ParentID == "" || r.spans[parent] != nil {
+			continue
+		}
+		top := r.shownAbove(parent)
+		if !top.ok {
+			continue
+		}
+		cp := *sp
+		cp.ParentID, cp.Elided = top.id, top.id != ""
+		copies[key] = &cp
+	}
+	maps.Copy(r.spans, copies)
+}
+
+// nearest is what is on show at a hidden span or above it: id is the
+// nearest such span, or "" if the way up reaches a root first. ok is false
+// if it reaches neither.
+type nearest struct {
+	id string
+	ok bool
+}
+
+// shownAbove is the answer for the span at, which is hidden. It keeps the
+// answer for each hidden span on the way up in r.above, so that the spans
+// below one hidden span walk it once.
+func (r *whereReader) shownAbove(at domain.SpanKey) nearest {
+	known, walk := r.above, r.walk[:0]
+	var top nearest
+	for {
+		if at.SpanID == "" {
+			top = nearest{ok: true}
+			break
+		}
+		if r.spans[at] != nil {
+			top = nearest{id: at.SpanID, ok: true}
+			break
+		}
+		if got, ok := known[at]; ok {
+			// Also a span of this walk, which is a cycle: its answer is
+			// the zero value until the walk ends.
+			top = got
+			break
+		}
+		up := r.Reader.Span(at.TraceID, at.SpanID)
+		if up == nil || up.Declared {
+			break
+		}
+		known[at] = nearest{}
+		walk = append(walk, at)
+		at.SpanID = up.ParentID
+	}
+	for _, key := range walk {
+		known[key] = top
+	}
+	r.walk = walk
+	return top
+}
+
 func (r *whereReader) Span(traceID, spanID string) *projection.Span {
 	r.refresh()
-	if !r.spans[domain.SpanKey{TraceID: traceID, SpanID: spanID}] {
-		return nil
-	}
-	return r.Reader.Span(traceID, spanID)
+	return r.spans[domain.SpanKey{TraceID: traceID, SpanID: spanID}]
 }
 
 func (r *whereReader) Spans() iter.Seq[*projection.Span] {
 	r.refresh()
 	return func(yield func(*projection.Span) bool) {
 		for sp := range r.Reader.Spans() {
-			if r.spans[domain.SpanKey{TraceID: sp.TraceID, SpanID: sp.ID}] && !yield(sp) {
+			shown := r.spans[domain.SpanKey{TraceID: sp.TraceID, SpanID: sp.ID}]
+			if shown != nil && !yield(shown) {
 				return
 			}
 		}

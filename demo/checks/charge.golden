@@ -1,0 +1,28 @@
+# praytel-snapshot v1
+## tree
+● checkout.Orders.Place
+┃ ──────────────────────────────────────────────────────────────────────────────
+┆ ● payments.Gateway.Charge
+┆ ┃ ────────────────────────────────────────────────────────────────────────────
+┆ ┆ ● payments.Gateway.Bank.Authorize
+┆ ┆
+● checkout.Orders.Place
+┃ ──────────────────────────────────────────────────────────────────────────────
+┆ ● payments.Gateway.Charge
+┆ ┃ ────────────────────────────────────────────────────────────────────────────
+┆ ┆ ● payments.Gateway.Bank.Authorize
+┆ ┆
+● checkout.Orders.Place
+┃ ──────────────────────────────────────────────────────────────────────────────
+┆ ● payments.Gateway.Charge
+┆ ┃ ────────────────────────────────────────────────────────────────────────────
+┆ ┆ ● payments.Gateway.Bank.Authorize
+┆ ┆
+× checkout.Orders.Place
+┃    unsupported card type: gift
+┃ ──────────────────────────────────────────────────────────────────────────────
+┆ × payments.Gateway.Charge
+┆ ┃    unsupported card type: gift
+┆ ┃ ────────────────────────────────────────────────────────────────────────────
+┆ ┆ × payments.Gateway.Bank.Authorize
+┆ ┆      unsupported card type: gift

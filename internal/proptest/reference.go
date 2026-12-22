@@ -115,6 +115,9 @@ func refLongForm(e query.Expr) (query.Expr, bool) {
 	switch e := e.(type) {
 	case query.Within:
 		return query.Either{L: e.X, R: query.Desc{Anc: e.X, Kid: all}}, true
+	case query.Path:
+		below := query.Desc{Anc: e.X, Kid: all}
+		return query.Either{L: query.Either{L: e.X, R: below}, R: query.Above{X: all, Below: e.X}}, true
 	case query.Between:
 		from := query.Either{L: e.From, R: query.Desc{Anc: e.From, Kid: all}}
 		to := query.Either{L: e.To, R: query.Above{X: all, Below: e.To}}

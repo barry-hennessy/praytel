@@ -11,6 +11,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/query"
 	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/stage"
+	"github.com/barry-hennessy/praytel/internal/view"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -125,7 +126,12 @@ var paneStages = []struct {
 	stages []stage.Stage
 }{
 	{"attrs", []stage.Stage{stage.Attrs(attrspec.All())}},
-	{"where", []stage.Stage{stage.Where(mustQuery(`span(name = "op0")`))}},
+	// Each match in its place in the tree.
+	{"where", []stage.Stage{stage.Where(mustQuery(`path(span(name = "op0"))`))}},
+	// A lens that a script can define, which evaluates the match twice.
+	{"lens", []stage.Stage{stage.Where(mustQuery(`span(name = "op0") | span() << span(name = "op0")`))}},
+	// The matches only, each below its nearest ancestor that also matches.
+	{"only", []stage.Stage{stage.Where(mustQuery(`span(name = "op0")`))}},
 }
 
 func mustQuery(src string) query.Expr {
@@ -149,6 +155,19 @@ func BenchmarkPaneTreeLayout(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkSnapshotOfAMatch is a headless output: the tree of the spans that
+// a query matches, in their place, drawn from a forest that has just
+// changed.
+func BenchmarkSnapshotOfAMatch(b *testing.B) {
+	m := largeModel(b, 100, 50, 40, true)
+	r := stage.LensAll(paneStages[1].stages, m.forest)
+	v := NewSnapshotView(SnapshotOptions{Tree: true})
+	for b.Loop() {
+		m.forest.Apply(domain.LogReceived{ID: "same", TraceID: "trace-0000", SpanID: "s0000", Body: "again"})
+		_ = v.Render(r, view.Viewport{})
 	}
 }
 

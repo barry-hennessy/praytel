@@ -57,7 +57,11 @@ var whereLenses = []struct {
 	name string
 	sel  func(spanName string) string
 }{
+	// The spans of that name only, each below its nearest shown ancestor.
 	{"where", func(n string) string { return fmt.Sprintf(`span(name = %q)`, n) }},
+	// Each match in its place in the tree: what where itself showed before
+	// it showed the selection only.
+	{"path", func(n string) string { return fmt.Sprintf(`path(span(name = %q))`, n) }},
 }
 
 // BenchmarkWhereLens is what a where stage does when the forest has changed

@@ -139,6 +139,8 @@ func Anchors(e query.Expr) []query.Expr {
 		out = append(out, e.X)
 	case query.Within:
 		out = append(out, e.X)
+	case query.Path:
+		out = append(out, e.X)
 	case query.Between:
 		out = append(out, e.From, e.To)
 	}

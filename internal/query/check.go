@@ -206,6 +206,8 @@ func SelectsLogs(e Expr) bool {
 		return SelectsLogs(e.X)
 	case Within:
 		return SelectsLogs(e.X)
+	case Path:
+		return SelectsLogs(e.X)
 	case Between:
 		return SelectsLogs(e.From) && SelectsLogs(e.To)
 	case Count:

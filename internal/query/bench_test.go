@@ -91,6 +91,7 @@ var evalCases = []struct {
 	{"above", query.Above{X: named("op1"), Below: named("anchor")}, []string{wide, deep}},
 	{"before", query.Before{X: named("op0"), Later: named("op1")}, []string{wide}},
 	{"within", query.Within{X: named("anchor")}, []string{wide, deep}},
+	{"path", query.Path{X: named("anchor")}, []string{wide, deep}},
 	{"between", query.Between{From: named("anchor"), To: named("op1")}, []string{deep}},
 	// The lower side, and the walk up from it, once for each span of the
 	// upper side.

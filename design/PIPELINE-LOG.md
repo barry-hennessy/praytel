@@ -617,6 +617,45 @@ Departure:
 - The anchor rule now also finds the relations inside `after` and `count`.
   Before, `never(count(a >> b, at_least = 2))` passed if `a` never matched.
 
+### #71: A lens that adds no spans
+
+Checks:
+- Properties: `where(s)` shows what the reference evaluator selects and no
+  other span; `where(path(m))` shows the path view of the reference; a mark is
+  where spans are hidden, below the nearest ancestor on show, and nowhere else;
+  an extra span between two spans adds no line; the arrival order has no effect.
+- A lens from a module gives the same plan as the lens in place.
+- `demo/checks/charge.golden` is a golden of part of a `shop` run. Three runs
+  gave the same bytes.
+- The rendering goldens do not change (`scripts/golden`, then `git diff`).
+
+Benchmarks (ten runs of each side in turn, against `49fbd46`):
+
+| Benchmark | Before | `path(m)` | `m \| span() << m` |
+|---|---|---|---|
+| TUI tree, 100 traces of 50 spans | 10.5 ms | 10.7 ms (p = 0.80) | 6.2 ms |
+| TUI tree, 400 traces of 50 spans (median of 5) | 60 ms | 55 ms | 29 ms |
+| TUI tree, 10 traces of 50 spans | 0.62 ms | 0.58 ms (p = 0.48) | 0.37 ms |
+| Snapshot of a match, 100 traces | 173 ms | 162 ms (p = 0.06) | not measured |
+
+The lens of a user shows fewer spans than `path(m)`, so it takes less time.
+
+Decisions:
+- Canonical text keeps `path(m)`, for the same reasons as in #70.
+- If the way up from a kept span meets a span that never arrived, or a cycle,
+  the span keeps its parent. The snapshot then reports the missing parent.
+  A span with no kept ancestor is a root and has no mark.
+- Two `where` stages: the second one sees the tree of the first one, with its
+  connections.
+- `where(log(...))`, and `path` or `within` of it, show only the logs that the
+  query selects. A span that stands in for an unknown span stays, to hold them.
+
+Departure:
+- The metamorphic property holds, but for one mark. If the two spans were
+  parent and child, the child gets a `…`. This is necessary: the property of the
+  marks demands it. In a snapshot, a mark is the last thing that sets the order
+  of spans, so a new mark does not move a line.
+
 ## Review decisions
 
 These decisions came from the review of
