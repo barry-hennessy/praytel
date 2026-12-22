@@ -14,7 +14,7 @@ import (
 // returns the where stage's query.
 func whereQuery(t *testing.T, sel string) (string, error) {
 	t.Helper()
-	p, err := starlark.Compile([]string{`where(` + sel + `) | snapshot("tree") | final | stdout`}, t.TempDir(), io.Discard)
+	p, err := starlark.Compile(`where(`+sel+`) | snapshot("tree") | final | stdout`, t.TempDir(), io.Discard)
 	if err != nil {
 		return "", err
 	}
@@ -76,17 +76,17 @@ func TestBuilderErrors(t *testing.T) {
 			t.Fatalf("%s: error %v, want it to contain %q", sel, err, want)
 		}
 	}
-	_, err := starlark.Compile([]string{`span() | stream() | each | stdout`}, t.TempDir(), io.Discard)
+	_, err := starlark.Compile(`span() | stream() | each | stdout`, t.TempDir(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "use where(selection)") {
 		t.Fatalf("piping a selection: %v", err)
 	}
 }
 
 func TestStreamWhereNeedsSingleLogs(t *testing.T) {
-	if _, err := starlark.Compile([]string{`where(log(source = "stderr")) | stream() | each | stdout`}, t.TempDir(), io.Discard); err != nil {
+	if _, err := starlark.Compile(`where(log(source = "stderr")) | stream() | each | stdout`, t.TempDir(), io.Discard); err != nil {
 		t.Fatalf("a log query on the stream: %v", err)
 	}
-	_, err := starlark.Compile([]string{`where(span(name = "x") >> log()) | stream() | each | stdout`}, t.TempDir(), io.Discard)
+	_, err := starlark.Compile(`where(span(name = "x") >> log()) | stream() | each | stdout`, t.TempDir(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "the stream can only keep logs one at a time") {
 		t.Fatalf("a structural query on the stream: %v", err)
 	}

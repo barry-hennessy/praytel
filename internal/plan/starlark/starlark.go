@@ -21,30 +21,28 @@ import (
 )
 
 // fileOptions lets scripts use top-level loops and conditionals (to make
-// many outputs or checks) and reassign globals.
+// many outputs or checks). A global name is assigned once, as in Bazel; a
+// loop variable at the top level is a global name.
 var fileOptions = &syntax.FileOptions{
 	Set:             true,
 	While:           true,
 	TopLevelControl: true,
-	GlobalReassign:  true,
+	GlobalReassign:  false,
 }
 
-// Compile runs each value of --execute in order and returns the plan they
-// declare. A value that ends with ".star" is a path to a file, relative to
-// dir; any other value is Starlark code. print() writes to stdout's
-// neighbour, w.
-func Compile(values []string, dir string, w io.Writer) (plan.Plan, error) {
+// Compile runs the value of --execute and returns the plan it declares. A
+// value that ends with ".star" is a path to a file, relative to dir; any
+// other value is Starlark code. print() writes to stdout's neighbour, w.
+func Compile(src, dir string, w io.Writer) (plan.Plan, error) {
 	c := &compiler{dir: dir, print: w, modules: map[string]*module{}}
-	for i, v := range values {
-		var err error
-		if strings.HasSuffix(v, ".star") {
-			err = c.file(v)
-		} else {
-			err = c.snippet(fmt.Sprintf("-e[%d]", i+1), v)
-		}
-		if err != nil {
-			return plan.Plan{}, err
-		}
+	var err error
+	if strings.HasSuffix(src, ".star") {
+		err = c.file(src)
+	} else {
+		err = c.snippet("-e", src)
+	}
+	if err != nil {
+		return plan.Plan{}, err
 	}
 	return c.finish()
 }
