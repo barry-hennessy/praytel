@@ -18,13 +18,14 @@ Praytel has one query language: Starlark builders such as `span(...)` and
 `log(...)`. There is no second query syntax to learn, and the same text works
 on the command line, in a `.star` file and in the TUI prompt.
 
-> **Status.** This guide describes the proposed Starlark-only query language of
+> **Status.** This guide describes the Starlark-only query language of
 > [design/STARLARK-QUERIES.md](../../design/STARLARK-QUERIES.md). The design
-> replaces the earlier `span{ ... }` query text.
+> replaces the earlier `span{ ... }` query text. It is decided and not yet
+> built.
 >
 > **Demos (planned).** `demo/scenarios/starlark-queries` and
 > `demo/scenarios/golden-between` will record the two walkthroughs below. They
-> are outlined, not yet built: the feature is proposed, so there is no running
+> are outlined, not yet built: the feature is not built, so there is no running
 > build to capture.
 
 ## Find out why a component is erroring

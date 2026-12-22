@@ -1,12 +1,12 @@
 ---
 title: Starlark queries
-summary: A proposed alternative to the query text of Phases 7 to 9. Starlark builders are the only query language. Go keeps the query tree and evaluates it. A golden file and the TUI prompt use the same language. The TUI prompt edits the program of the current pane.
+summary: The decided alternative to the query text of Phases 7 to 9. Starlark builders are the only query language. Go keeps the query tree and evaluates it. A golden file and the TUI prompt use the same language. The TUI prompt edits the program of the current pane.
 weight: 83
 ---
 
 # Starlark queries
 
-Status: Proposed. This document is an alternative to the query text of
+Status: Decided. This document is an alternative to the query text of
 [Pipeline](PIPELINE.md) Phases 7, 8 and 9. It does not change the pipeline
 itself: the projection, the driver, stages, views, triggers and sinks stay.
 
@@ -469,6 +469,10 @@ S5 needs S1 only.
   describes the query text as a front-end. It changes when phase S2
   removes the query text, not before.
 
+- **D13. This design is decided.** Cases, property tests of a command,
+  table tests and shrinking are not in this design. They get a decision of
+  their own.
+
 Two decisions about the pipeline came from the review of this design. They
 are in [Pipeline](PIPELINE.md) and in the
 [Pipeline log](PIPELINE-LOG.md#review-decisions):
@@ -476,8 +480,3 @@ are in [Pipeline](PIPELINE.md) and in the
 - A plan can have more than one `exit` sink. The highest code is the exit
   code.
 - `-e` is given one time. A second `-e` is a usage error.
-
-## Open questions
-
-- **Q1.** Does this document become "Decided" now, before cases and
-  properties have a decision?
