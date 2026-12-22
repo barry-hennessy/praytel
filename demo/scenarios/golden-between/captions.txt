@@ -1,0 +1,4 @@
+A Starlark file selects part of a run: the calls from placing an order down to the bank.
+praytel runs the app and keeps only those spans in the golden.
+The rest of the run is not in it: no stock spans, no order that wraps them.
+Run it again and nothing changes. A diff means that this part of the app changed.

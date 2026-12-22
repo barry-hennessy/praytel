@@ -801,6 +801,100 @@ Limits:
   terminal. The file of a pane of checks is for `praytel -e`.
 - Praytel does not ask when you quit with a changed program.
 
+### #75: Guide, reference and recordings
+
+Checks:
+- `TestQueryGuide` runs each block of `docs/guides/queries.md` against the shop
+  demo: a selection selects something, a program runs, and a command gives the
+  output that the guide shows.
+- The commands that open the TUI are in the recording `starlark-queries`.
+- `charge.star` in the guide is the same file as in the recording
+  `golden-between`. The test compares them.
+
+Decisions:
+- The guide came from the branch `design-starlark-queries`. These parts of it
+  were not correct: `:` is the editor of a pane and `/` is the filter; the
+  example joined a matcher to a selection; the shop gives the status `unset` to
+  a payment that did not fail, and not `ok`; the output did not show all the
+  selected spans.
+- A snippet that continues on a second line needs a bracket around it. The guide
+  has it on one line.
+
+Departures:
+- The two recordings were not made with Dagger. The machine could not get the
+  Dagger engine or the VHS image. They were made from the same tapes with VHS
+  v0.10.0 and ttyd 1.7.4. They have no stamp, because a stamp says that
+  `make docs` made the recording.
+- Thus `make docs-check` does not pass. It did not pass before this milestone:
+  the other three recordings have no stamp. `make docs-refresh` on a machine
+  with Dagger records all five and writes the stamps.
+
+### Performance review
+
+A review of the milestone for speed. Each change is in the commit of the ticket
+that it concerns.
+
+Benchmarks added, each in the commit before the feature it measures where the
+code allows, so that `make bench-diff` on that pull request shows the cost:
+- `BenchmarkEval` (`internal/query`): one trace indexed and one query evaluated,
+  for each relation, on a wide and a deep trace. The new operators join it
+  in #70 and `path` in #71.
+- `BenchmarkParse` and `BenchmarkFormat` (`internal/selection`).
+- `BenchmarkCheck` (`internal/check`): a check that passes, and `some`, `every`
+  and `always` that fail. It replaces `BenchmarkPassingCheck`.
+  `BenchmarkInterim` is the report of a pane of checks.
+- `BenchmarkWhereLens` (`internal/stage`): the where stage without the drawing,
+  on many traces and on one deep trace.
+- `BenchmarkPaneNewData`, `BenchmarkOpenStreamPane`, `BenchmarkEditorKey` and
+  `BenchmarkCompleteKey` (`internal/render/tui`).
+
+Changes (six runs of each side in turn; the same benchmarks without and with
+the change):
+
+| Benchmark | Without | With |
+|---|---|---|
+| `some` that fails, 200 traces | 78 ms, 25 MiB | 48 ms, 7.1 MiB |
+| The same check, passing | 34 ms | 34 ms |
+| Interim report, 1 of 200 traces failed | 1.43 ms, 784 KiB | 0.66 ms, 49 KiB |
+| Interim report, all 200 failed | 51 ms | 16 ms |
+| `where(s)`, 2000 spans below a chain of 50 | 12 ms | 2.0 ms |
+| `where(s)`, 2000 spans below a chain of 200 | 43 ms | 2.1 ms |
+| `where(path(s))`, the same trace, chain of 200 | 2.7 ms, 1.78 MiB | 2.2 ms, 1.58 MiB |
+
+- Near misses (#72): the report keeps the three closest as it reads the
+  candidates. It did sort them all, and made the text of both sides for each
+  comparison. The label of a trace is made once for the trace.
+- Near misses read every trace only for a selection that the whole run has too
+  few of. Without one they index the traces that failed, in one pass
+  (`query.TracesWhere`).
+- `where(s)` (#71) keeps the answer for each hidden span that it passes on the
+  way up to a span on show. It did walk up again from every span.
+- A trace makes the list of its children once (#70).
+
+To know:
+- A failed check still costs more than one that passes (48 ms and 34 ms
+  above). What is left is the evaluation of each selector in each trace.
+- Judging takes 20 times as long for 4 times the traces (`BenchmarkCheck`,
+  never/pass: 1.8 ms for 50 traces, 34 ms for 200). `Forest.Incomplete` reads
+  every span of the run for each trace. It is from Phase 6 and is not changed
+  here.
+- A relation whose upper side gives a variable a value evaluates the lower side
+  once for each span of the upper side (`desc-var` and `above-var` in
+  `BenchmarkEval`: 16 times the cost for 4 times the spans). Not changed.
+- A snapshot pane draws the whole snapshot each time the forest changes: about
+  110 ms for 100 traces of 50 spans (`BenchmarkPaneNewData`). Not changed.
+- A pane of checks in which every trace failed looks for near misses in all of
+  them on each report: 65 ms for 100 traces. Not changed.
+- To make a selection from its text takes 8 µs for one selector
+  (`BenchmarkParse`). A check with two conditions takes 15 µs to make, and took
+  2 µs from the query text. It is done once for a stage or a check, and for
+  each key of a search.
+- If the way up from a span on show goes through hidden spans back to itself,
+  the span is shown as its own parent. A test showed it; it was so before this
+  review and is not changed.
+- `make bench-diff` was not run: no Dagger on the machine. The comparison was
+  made with `benchstat` on runs of both sides in turn.
+
 ## Review decisions
 
 These decisions came from the review of
