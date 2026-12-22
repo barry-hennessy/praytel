@@ -3,6 +3,7 @@ package starlark
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/barry-hennessy/praytel/internal/plan"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // part is an output or a piece of one. The | operator joins parts; an
@@ -37,9 +38,15 @@ func (p *part) Hash() (uint32, error) { return 0, errors.New("unhashable: output
 
 // Binary joins two parts with |.
 func (p *part) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, error) {
-	q, ok := y.(*part)
-	if op != syntax.PIPE || !ok {
+	if op != syntax.PIPE {
 		return nil, nil // not handled
+	}
+	if _, ok := y.(selection.Selection); ok {
+		return nil, errors.New("a selection is not part of an output: use where(selection)")
+	}
+	q, ok := y.(*part)
+	if !ok {
+		return nil, nil
 	}
 	a, b := p, q
 	if side == sl.Right {
@@ -111,52 +118,49 @@ func (p *part) output() (plan.Output, error) {
 	return o, nil
 }
 
-var predeclared = sl.StringDict{
-	// Views.
-	"stream":   builtin("stream", viewFn(plan.ViewStream)),
-	"tree":     builtin("tree", viewFn(plan.ViewTree)),
-	"graph":    builtin("graph", viewFn(plan.ViewGraph)),
-	"snapshot": builtin("snapshot", snapshotFn),
-	"table":    builtin("table", tableFn),
+// builtins are what a script sees: the builders and matchers of
+// internal/selection, and the parts of outputs and the checks.
+func (c *compiler) builtins() sl.StringDict {
+	out := c.env.Builtins()
+	maps.Copy(out, sl.StringDict{
+		// Views.
+		"stream":   builtin("stream", viewFn(plan.ViewStream)),
+		"tree":     builtin("tree", viewFn(plan.ViewTree)),
+		"graph":    builtin("graph", viewFn(plan.ViewGraph)),
+		"snapshot": builtin("snapshot", snapshotFn),
+		"table":    builtin("table", c.tableFn),
 
-	// Stages.
-	"attrs":    builtin("attrs", attrsFn),
-	"no_attrs": builtin("no_attrs", noAttrsFn),
-	"where":    builtin("where", whereFn),
+		// Stages.
+		"attrs":    builtin("attrs", attrsFn),
+		"no_attrs": builtin("no_attrs", noAttrsFn),
+		"where":    builtin("where", c.whereFn),
 
-	// Selections.
-	"span":         builtin("span", selectorFn(query.KindSpan, spanFields)),
-	"log":          builtin("log", selectorFn(query.KindLog, logFields)),
-	"match":        builtin("match", matchFn),
-	"glob":         builtin("glob", globFn),
-	"contains":     builtin("contains", containsFn),
-	"longer_than":  builtin("longer_than", durationFn(query.Gt)),
-	"shorter_than": builtin("shorter_than", durationFn(query.Lt)),
-	"var":          builtin("var", varFn),
+		// Triggers.
+		"each":    &part{emit: plan.Each, desc: []string{"each"}},
+		"tick":    &part{emit: plan.Tick, desc: []string{"tick"}},
+		"settled": &part{emit: plan.Settled, desc: []string{"settled"}},
+		"final":   &part{emit: plan.Final, desc: []string{"final"}},
 
-	// Triggers.
-	"each":    &part{emit: plan.Each, desc: []string{"each"}},
-	"tick":    &part{emit: plan.Tick, desc: []string{"tick"}},
-	"settled": &part{emit: plan.Settled, desc: []string{"settled"}},
-	"final":   &part{emit: plan.Final, desc: []string{"final"}},
+		// Sinks.
+		"stdout": &part{sink: &plan.Sink{Kind: plan.SinkStdout}, desc: []string{"stdout"}},
+		"stderr": &part{sink: &plan.Sink{Kind: plan.SinkStderr}, desc: []string{"stderr"}},
+		"file":   builtin("file", fileFn),
+		"pane":   builtin("pane", paneFn),
+		"exit":   &part{exit: true, desc: []string{"exit"}},
 
-	// Sinks.
-	"stdout": &part{sink: &plan.Sink{Kind: plan.SinkStdout}, desc: []string{"stdout"}},
-	"stderr": &part{sink: &plan.Sink{Kind: plan.SinkStderr}, desc: []string{"stderr"}},
-	"file":   builtin("file", fileFn),
-	"pane":   builtin("pane", paneFn),
-	"exit":   &part{exit: true, desc: []string{"exit"}},
+		// Statements.
+		"output": builtin("output", outputFn),
 
-	// Statements.
-	"output": builtin("output", outputFn),
-
-	// Checks.
-	"never":    builtin("never", neverSomeFn(plan.CheckNever)),
-	"some":     builtin("some", neverSomeFn(plan.CheckSome)),
-	"every":    builtin("every", everyFn),
-	"at_least": builtin("at_least", countFn("at_least")),
-	"at_most":  builtin("at_most", countFn("at_most")),
-	"exactly":  builtin("exactly", countFn("exactly")),
+		// Checks.
+		"never":    builtin("never", c.neverSomeFn(plan.CheckNever)),
+		"some":     builtin("some", c.neverSomeFn(plan.CheckSome)),
+		"every":    builtin("every", c.everyFn),
+		"at_least": builtin("at_least", c.countFn("at_least")),
+		"at_most":  builtin("at_most", c.countFn("at_most")),
+		"exactly":  builtin("exactly", c.countFn("exactly")),
+		"always":   builtin("always", c.alwaysFn),
+	})
+	return out
 }
 
 type builtinFn func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error)

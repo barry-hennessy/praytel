@@ -96,33 +96,32 @@ func tests() map[string]*query.Trace {
 func TestEvalExpressions(t *testing.T) {
 	traces := tests()
 	cases := []struct {
-		trace, q, want string
+		trace, text, builders, want string
 	}{
 		// A variable binds in the test and is used below it.
-		{"ok1", `span{ input = $x } >> span{ output = $x * 2 }`, "double"},
-		{"ok2", `span{ input = $x } >> span{ output = $x * 2 }`, "double"},
-		{"bad", `span{ input = $x } >> span{ output = $x * 2 }`, ""},
-		{"bad", `span{ input = $x } > span{ output != $x * 2 }`, "double"},
-		{"bad", `span{ input = $x } > span{ output = $x * 2 + 1 }`, "double"},
-		// Durations.
-		{"req", `span{ span:duration > 100ms }`, "q2 r"},
-		{"req", `span{ span:duration < 11ms && span:name = "query" }`, "q1 q3"},
-		{"req", `span{ span:name = "auth" && trace:duration >= 900ms }`, "auth"},
+		{"ok1", `span{ input = $x } >> span{ output = $x * 2 }`, `span(attrs = {"input": var("x")}) >> span(attrs = {"output": var("x") * 2})`, "double"},
+		{"ok2", `span{ input = $x } >> span{ output = $x * 2 }`, `span(attrs = {"input": var("x")}) >> span(attrs = {"output": var("x") * 2})`, "double"},
+		{"bad", `span{ input = $x } >> span{ output = $x * 2 }`, `span(attrs = {"input": var("x")}) >> span(attrs = {"output": var("x") * 2})`, ""},
+		{"bad", `span{ input = $x } > span{ output != $x * 2 }`, `span(attrs = {"output": exists() & ~eq(var("x") * 2)}).child_of(span(attrs = {"input": var("x")}))`, "double"},
+		{"bad", `span{ input = $x } > span{ output = $x * 2 + 1 }`, `span(attrs = {"output": var("x") * 2 + 1}).child_of(span(attrs = {"input": var("x")}))`, "double"},
+		// Durations. No builder reads the trace's duration or a span's
+		// parent ID: a structural selection says the same.
+		{"req", `span{ span:duration > 100ms }`, `span(duration = longer_than("100ms"))`, "q2 r"},
+		{"req", `span{ span:duration < 11ms && span:name = "query" }`, `span(name = "query", duration = shorter_than("11ms"))`, "q1 q3"},
+		{"req", `span{ span:name = "auth" && trace:duration >= 900ms }`, `span(duration = ge("900ms")) >> span(name = "auth")`, "auth"},
 		// Counts within a trace.
-		{"req", `count(span{ span:name = "query" }) >= 3`, "q1 q2 q3"},
-		{"req", `count(span{ span:name = "query" }) > 3`, ""},
-		{"req", `span{ span:name = "request" } >> count(span{ span:name = "query" }) = 3`, "q1 q2 q3"},
+		{"req", `count(span{ span:name = "query" }) >= 3`, `count(span(name = "query"), at_least = 3)`, "q1 q2 q3"},
+		{"req", `count(span{ span:name = "query" }) > 3`, `count(span(name = "query"), at_least = 4)`, ""},
+		{"req", `span{ span:name = "request" } >> count(span{ span:name = "query" }) = 3`, `span(name = "request") >> count(span(name = "query"), exactly = 3)`, "q1 q2 q3"},
 		// Order among siblings.
-		{"req", `span{ span:name = "auth" } ~> span{ span:name = "query" }`, "q1 q2"},
-		{"req", `span{ span:name = "query" } ~> span{ span:name = "auth" }`, "auth"},
+		{"req", `span{ span:name = "auth" } ~> span{ span:name = "query" }`, `span(name = "query").after(span(name = "auth"))`, "q1 q2"},
+		{"req", `span{ span:name = "query" } ~> span{ span:name = "auth" }`, `span(name = "auth").after(span(name = "query"))`, "auth"},
 	}
 	for _, c := range cases {
-		e, err := query.Parse(c.q)
-		if err != nil {
-			t.Fatalf("%s: %v", c.q, err)
-		}
-		if got := spans(query.Eval(e, traces[c.trace])); got != c.want {
-			t.Fatalf("%s on %s: got %q, want %q", c.q, c.trace, got, c.want)
+		for _, e := range []query.Expr{parse(t, c.text), build(t, c.builders)} {
+			if got := spans(query.Eval(e, traces[c.trace])); got != c.want {
+				t.Fatalf("%s on %s: got %q, want %q", query.Format(e), c.trace, got, c.want)
+			}
 		}
 	}
 }

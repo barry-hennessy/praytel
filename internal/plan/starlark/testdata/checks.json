@@ -91,14 +91,14 @@
       }
     },
     {
-      "name": "every(span{ span.test.name = \"TestDouble\" && span.input = 0 }, has = span{ span.output = 0 })",
+      "name": "every(span{ span.input = 0 && span.test.name = \"TestDouble\" }, has = span{ span.output = 0 })",
       "view": {
         "kind": "check",
         "check": {
           "kind": "every",
           "select": "span{ span.output = 0 }",
-          "anchor": "span{ span.test.name = \"TestDouble\" && span.input = 0 }",
-          "name": "every(span{ span.test.name = \"TestDouble\" && span.input = 0 }, has = span{ span.output = 0 })"
+          "anchor": "span{ span.input = 0 && span.test.name = \"TestDouble\" }",
+          "name": "every(span{ span.input = 0 && span.test.name = \"TestDouble\" }, has = span{ span.output = 0 })"
         }
       },
       "emit": "settled",
@@ -108,14 +108,14 @@
       }
     },
     {
-      "name": "every(span{ span.test.name = \"TestDouble\" && span.input = 1 }, has = span{ span.output = 2 })",
+      "name": "every(span{ span.input = 1 && span.test.name = \"TestDouble\" }, has = span{ span.output = 2 })",
       "view": {
         "kind": "check",
         "check": {
           "kind": "every",
           "select": "span{ span.output = 2 }",
-          "anchor": "span{ span.test.name = \"TestDouble\" && span.input = 1 }",
-          "name": "every(span{ span.test.name = \"TestDouble\" && span.input = 1 }, has = span{ span.output = 2 })"
+          "anchor": "span{ span.input = 1 && span.test.name = \"TestDouble\" }",
+          "name": "every(span{ span.input = 1 && span.test.name = \"TestDouble\" }, has = span{ span.output = 2 })"
         }
       },
       "emit": "settled",
@@ -125,14 +125,14 @@
       }
     },
     {
-      "name": "every(span{ span.test.name = \"TestDouble\" && span.input = 2 }, has = span{ span.output = 4 })",
+      "name": "every(span{ span.input = 2 && span.test.name = \"TestDouble\" }, has = span{ span.output = 4 })",
       "view": {
         "kind": "check",
         "check": {
           "kind": "every",
           "select": "span{ span.output = 4 }",
-          "anchor": "span{ span.test.name = \"TestDouble\" && span.input = 2 }",
-          "name": "every(span{ span.test.name = \"TestDouble\" && span.input = 2 }, has = span{ span.output = 4 })"
+          "anchor": "span{ span.input = 2 && span.test.name = \"TestDouble\" }",
+          "name": "every(span{ span.input = 2 && span.test.name = \"TestDouble\" }, has = span{ span.output = 4 })"
         }
       },
       "emit": "settled",

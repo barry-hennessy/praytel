@@ -30,9 +30,9 @@ func TestBuildersEqualQueryStrings(t *testing.T) {
 	cases := map[string]string{
 		`span(name = "GET /")`:                                 `span{ span:name = "GET /" }`,
 		`span(service = "checkout", status = "error")`:         `span{ resource.service.name = "checkout" && span:status = error }`,
-		`span(kind = "server", component = match("api.*"))`:    `span{ span:kind = server && span:component =~ "api.*" }`,
+		`span(kind = "server", component = match("api.*"))`:    `span{ span:component =~ "api.*" && span:kind = server }`,
 		`span(attrs = {"db.system": "postgresql", "rows": 3})`: `span{ span.db.system = "postgresql" && span.rows = 3 }`,
-		`span(attrs = {"ok": True, "ratio": 0.5})`:             `span{ span.ok = true && span.ratio = 0.5 }`,
+		`span(attrs = {"ok": eq(True), "ratio": 0.5})`:         `span{ span.ok = true && span.ratio = 0.5 }`,
 		`span(name = glob("orders*"))`:                         `span{ span:name =~ "orders.*" }`,
 		`log(body = contains("refused"), source = "otlp")`:     `log{ log:body *= "refused" && log:source = otlp }`,
 		`log(severity = 17)`:                                   `log{ log:severity = 17 }`,
@@ -58,17 +58,12 @@ func TestBuildersEqualQueryStrings(t *testing.T) {
 	}
 }
 
-func TestBuilderErrors(t *testing.T) {
+// The errors of the builders themselves are internal/selection's.
+func TestWhereNeedsASelection(t *testing.T) {
 	cases := map[string]string{
-		`span("x")`:               "keyword arguments only",
-		`span(colour = "red")`:    `unexpected keyword argument "colour"`,
-		`span(status = "broken")`: "span:status is one of",
-		`span(attrs = ["x"])`:     "attrs is a dict",
-		`span(name = [1])`:        "not a list",
-		`span(name = match("("))`: "missing closing )",
-		`span(name = glob("["))`:  "glob",
-		`"span{ nope"`:            "want",
-		`42`:                      "want a selection or a query string",
+		`span(status = "broken")`: "is one of",
+		`42`:                      "where: want a selection such as span(",
+		`match("x")`:              "where: want a selection such as span(",
 	}
 	for sel, want := range cases {
 		_, err := whereQuery(t, sel)
@@ -76,9 +71,11 @@ func TestBuilderErrors(t *testing.T) {
 			t.Fatalf("%s: error %v, want it to contain %q", sel, err, want)
 		}
 	}
-	_, err := starlark.Compile(`span() | stream() | each | stdout`, t.TempDir(), io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "use where(selection)") {
-		t.Fatalf("piping a selection: %v", err)
+	for _, src := range []string{`span() | stream() | each | stdout`, `stream() | span()`} {
+		_, err := starlark.Compile(src, t.TempDir(), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "use where(selection)") {
+			t.Fatalf("piping a selection: %v", err)
+		}
 	}
 }
 

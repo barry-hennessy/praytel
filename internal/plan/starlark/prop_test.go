@@ -32,10 +32,10 @@ func oneSelector(t *rapid.T) twoSpellings {
 		{`log()`, `log{}`},
 		{fmt.Sprintf(`span(name = %q)`, word), fmt.Sprintf(`span{ span:name = %q }`, word)},
 		{fmt.Sprintf(`span(component = match(%q))`, word), fmt.Sprintf(`span{ span:component =~ %q }`, word)},
-		{fmt.Sprintf(`span(status = "error", service = %q)`, word), fmt.Sprintf(`span{ span:status = error && resource.service.name = %q }`, word)},
+		{fmt.Sprintf(`span(status = "error", service = %q)`, word), fmt.Sprintf(`span{ resource.service.name = %q && span:status = error }`, word)},
 		{fmt.Sprintf(`span(attrs = {"k": %q, "n": 3})`, word), fmt.Sprintf(`span{ span.k = %q && span.n = 3 }`, word)},
 		{fmt.Sprintf(`log(body = contains(%q))`, word), fmt.Sprintf(`log{ log:body *= %q }`, word)},
-		{`log(severity = 17, attrs = {"flag": True})`, `log{ log:severity = 17 && log.flag = true }`},
+		{`log(severity = 17, attrs = {"flag": eq(True)})`, `log{ log:severity = 17 && log.flag = true }`},
 	}).Draw(t, "selector")
 }
 

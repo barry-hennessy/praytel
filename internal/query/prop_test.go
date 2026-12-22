@@ -299,7 +299,7 @@ func TestPropBelowSelectsFromTheRightSideAndIncludesChildren(t *testing.T) {
 func aSelectionAndANarrowerOne(t *rapid.T) aRunAndQueries {
 	kind := rapid.SampledFrom([]query.Kind{query.KindSpan, query.KindLog}).Draw(t, "kind")
 	wide := proptest.Selection(t, kind)
-	further := proptest.Pred(t, kind, 1)
+	further := proptest.Pred(t, kind)
 	narrow := query.Select{Kind: kind, Pred: further}
 	if wide.Pred != nil {
 		narrow.Pred = query.PAnd{L: wide.Pred, R: further}

@@ -214,6 +214,30 @@ func needsTrace(p Pred) bool {
 	return false
 }
 
+// SelectsLogs reports whether e can select logs. A structural query keeps
+// the logs of its lower side, and ! gives spans only.
+func SelectsLogs(e Expr) bool {
+	switch e := e.(type) {
+	case Select:
+		return e.Kind == KindLog
+	case Both:
+		return SelectsLogs(e.L) || SelectsLogs(e.R)
+	case Either:
+		return SelectsLogs(e.L) || SelectsLogs(e.R)
+	case Inter:
+		return SelectsLogs(e.L) && SelectsLogs(e.R)
+	case Child:
+		return SelectsLogs(e.Kid)
+	case Desc:
+		return SelectsLogs(e.Kid)
+	case After:
+		return SelectsLogs(e.Next)
+	case Count:
+		return SelectsLogs(e.X)
+	}
+	return false
+}
+
 func sameKind(a, b Expr) (Kind, bool) {
 	ka, oka := RecordLocal(a)
 	kb, okb := RecordLocal(b)
@@ -384,3 +408,6 @@ func CheckColumn(c string) error {
 	_, err = fieldInfo(f, KindSpan)
 	return err
 }
+
+// IsDuration reports whether f holds a duration.
+func IsDuration(f Field) bool { return f.Intrinsic && intrinsics[f.Scope][f.Name].typ == ftDuration }
