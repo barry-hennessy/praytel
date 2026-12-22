@@ -12,7 +12,7 @@ import (
 
 // Result is what a query selects in one trace: span IDs and log IDs. A log
 // selector also selects the span its log is assigned to, so logs can take
-// part in > and >>.
+// part in the relations between spans.
 type Result struct {
 	Spans map[string]bool
 	Logs  map[string]bool
@@ -21,9 +21,9 @@ type Result struct {
 // Empty reports whether the query selected nothing.
 func (r Result) Empty() bool { return len(r.Spans) == 0 && len(r.Logs) == 0 }
 
-// Env holds the values of variables. A comparison field = $x with $x not
-// yet bound binds $x to the field's value; the selection on the other side
-// of >, >> or ~> then sees it, once for each span that bound it.
+// Env holds the values of variables. A field that must equal a variable not
+// yet bound binds it to the field's value; the selection on the other side of
+// the relation then sees it, once for each span that bound it.
 type Env map[string]domain.Value
 
 // Trace is one trace, indexed for evaluation.
@@ -224,7 +224,7 @@ func binds(p Pred, v string) bool {
 }
 
 // BindSpan reports whether the selection matches sp, and the variables its
-// unbound $x comparisons take from sp, added to env. A query that is not a
+// unbound variables take from sp, added to env. A query that is not a
 // span selector is only matched.
 func BindSpan(e Expr, sp *projection.Span, t *Trace, env Env) (Env, bool) {
 	sel, ok := e.(Select)
@@ -333,8 +333,7 @@ func (t *Trace) selectAll(s Select, env Env) Result {
 	return out
 }
 
-// MatchSpan reports whether p holds for sp. trace:duration needs the trace
-// and is missing here.
+// MatchSpan reports whether p holds for sp.
 func MatchSpan(p Pred, sp *projection.Span) bool {
 	return matchEnv(p, func(f Field) (domain.Value, bool) { return spanField(sp, nil, f) }, nil)
 }
@@ -486,7 +485,7 @@ func compareValues(v, w domain.Value, op Op) bool {
 	x, ok := number(v)
 	y, ok2 := number(w)
 	if !ok || !ok2 {
-		return op == Ne
+		return false
 	}
 	return compareNumbers(x, y, op)
 }
@@ -495,8 +494,6 @@ func compareNumbers(x, y float64, op Op) bool {
 	switch op {
 	case Eq:
 		return x == y
-	case Ne:
-		return x != y
 	case Gt:
 		return x > y
 	case Ge:
@@ -602,26 +599,23 @@ func logField(l *projection.Log, f Field) (domain.Value, bool) {
 }
 
 // compare applies c to v. Types do not convert: 500 is not "500". A
-// comparison between types that do not compare is false, except != which
-// is true.
+// comparison between types that do not compare is false.
 func compare(v domain.Value, c *Cmp) bool {
 	switch c.Op {
-	case Re, NRe:
+	case Re:
 		s, ok := v.AsString()
-		return ok && c.re != nil && c.re.MatchString(s) == (c.Op == Re)
+		return ok && c.re != nil && c.re.MatchString(s)
 	case Contains:
 		s, ok := v.AsString()
 		return ok && strings.Contains(s, c.Value.S)
 	}
 	cmp, ok := order(v, c.Value)
 	if !ok {
-		return c.Op == Ne
+		return false
 	}
 	switch c.Op {
 	case Eq:
 		return cmp == 0
-	case Ne:
-		return cmp != 0
 	case Gt:
 		return cmp > 0
 	case Ge:

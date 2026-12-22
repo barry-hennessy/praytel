@@ -161,8 +161,8 @@ type aQueryOfACompleteRun struct {
 func anyQueryOfACompleteRun(t *rapid.T) aQueryOfACompleteRun {
 	q := proptest.AnyQuery(t)
 	if proptest.NegatesLogs(q) || proptest.IntersectsLogs(q) {
-		// Open question: which spans a query of logs selects. !log{…}
-		// selects spans and no logs, and log{A} & log{B} selects each
+		// Open question: which spans a query of logs selects. ~log(...)
+		// selects spans and no logs, and log(A) & log(B) selects each
 		// span that has a log of A and a log of B even when no log is
 		// both. never then sees items where the counts see none. See
 		// TestPropAQueryOneLogDecidesSelectsTheSameLogsEitherWay in

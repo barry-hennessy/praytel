@@ -52,22 +52,22 @@ func TestValidate(t *testing.T) {
 	cases["every with a misspelt variable"] = struct {
 		edit func(*plan.Output)
 		want string
-	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span(attrs = {"input": var("x")})`, Select: `span(attrs = {"output": var("y")})`}), "nothing binds $y"}
+	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span(attrs = {"input": var("x")})`, Select: `span(attrs = {"output": var("y")})`}), `nothing binds var("y")`}
 	cases["every with an anchor that cannot bind"] = struct {
 		edit func(*plan.Output)
 		want string
-	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span(attrs = {"input": var("x")}) & span(name = "t")`, Select: `span(attrs = {"output": var("x")})`}), "nothing binds $x"}
+	}{check(plan.Check{Kind: plan.CheckEvery, Anchor: `span(attrs = {"input": var("x")}) & span(name = "t")`, Select: `span(attrs = {"output": var("x")})`}), `nothing binds var("x")`}
 	cases["never with a variable"] = struct {
 		edit func(*plan.Output)
 		want string
-	}{check(plan.Check{Kind: plan.CheckNever, Select: `span(attrs = {"output": var("x")})`}), "nothing binds $x"}
+	}{check(plan.Check{Kind: plan.CheckNever, Select: `span(attrs = {"output": var("x")})`}), `nothing binds var("x")`}
 	cases["where with a variable"] = struct {
 		edit func(*plan.Output)
 		want string
 	}{func(o *plan.Output) {
 		o.View.Kind, o.Emit = plan.ViewTree, plan.Final
 		o.Stages = []plan.Stage{{Kind: plan.StageWhere, Query: `span(attrs = {"output": var("x")})`}}
-	}, "nothing binds $x"}
+	}, `nothing binds var("x")`}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			o := stream()
