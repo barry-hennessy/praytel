@@ -465,6 +465,9 @@ S5 needs S1 only.
   `ctrl+w n` opens a pane, `ctrl+w c` closes it, `ctrl+w w` goes to the
   next pane and `ctrl+w p` goes to the pane before. A plain letter cannot
   be a key, because the TUI puts each typed letter in the search.
+  The new pane goes after the current pane, has its own name and opens
+  with the editor. A close loses the program. Later, when `:w` exists, a
+  close of a changed program asks: write it or lose it.
 
 - **D11. No refusal of the words `and`, `or` and `not`.** Praytel refuses a
   selection, a matcher, a check or an output that Starlark uses as a
