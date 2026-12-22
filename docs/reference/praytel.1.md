@@ -257,13 +257,32 @@ is an error (`nothing binds $x`), since it would match every value:
 span{ test.name = "TestDouble" && input = $x } >> span{ output = $x * 2 }
 ```
 
-In `-e`, `where(...)` takes a query string or a selection built with
-`span(name=, service=, component=, kind=, status=, attrs={...})` and
-`log(body=, source=, severity=, attrs={...})`; a value is a literal,
-`match("RE")`, `glob("GLOB")`, `contains("TEXT")`, `longer_than("200ms")` or
-`shorter_than("1s")` (for `duration=`), or a variable `var("x")` with
-arithmetic. Selections join with `&`, `|`, `>>`, `~`, `b.child_of(a)` and
-`b.after(a)`:
+In `-e`, `where(...)` takes a query string or a selection made with these
+builders. Every condition of one builder holds on the same record:
+
+| Builder | Keywords |
+|---|---|
+| `span(...)` | `name`, `service`, `component`, `kind`, `status`, `duration`, `trace_id`, `attrs = {...}`, `resource = {...}` |
+| `log(...)` | `body`, `source`, `severity`, `severity_text`, `trace_id`, `attrs = {...}` |
+
+`service` is the resource attribute `service.name`. A condition is a string or
+a number, which the field equals, a variable `var("x")`, or a matcher:
+
+| Matcher | Holds when the field |
+|---|---|
+| `eq(V)` | equals `V`; the form for a bool, `eq(True)` |
+| `gt(V)`, `ge(V)`, `lt(V)`, `le(V)` | is above, at least, below or at most `V` |
+| `match("RE")` | matches the anchored regular expression |
+| `glob("GLOB")` | matches the glob |
+| `contains("TEXT")` | contains the text |
+| `longer_than("200ms")`, `shorter_than("1s")` | is a longer or shorter duration |
+| `exists()` | is there |
+| `~M` | does not match `M`, or is not there |
+| `M & N`, `M \| N` | matches both, or either |
+
+`span(name = not match("x"))` is an error: `not` makes a bool. Selections join
+with `&`, `|`, `>>`, `~`, `b.child_of(a)`, `b.after(a)`, `both(a, b)` and
+`count(a, at_least = N, at_most = M)` (or `exactly = N`):
 
 ```sh
 praytel -e 'where(span(service = "checkout") >> span(status = "error")) | tree() | settled | stderr' -- ./server
@@ -284,6 +303,7 @@ A check is a statement about selections, declared in `-e` with a call:
 | `some(S)` | something in the run matches `S` |
 | `every(A, has = S)` | each span of `A` has an item of `S` below it |
 | `every(A, has = at_most(N, S))` | … at most `N` of them (also `at_least`, `exactly`) |
+| `always(A, S)` | each item of `A` is also in `S` |
 | `at_least(N, S)`, `at_most(N, S)`, `exactly(N, S)` | the run has that many items of `S` |
 
 Each check judges a trace when it settles, again if a late span gives it a
@@ -295,7 +315,7 @@ praytel -e demo/checks/shop.star -- sh -c 'cd demo/workloads/shop && go run .'
 ```
 
 The **anchor rule**: the left side of each `>` and `>>`, and the first
-argument of `every`, must match at least once in the run, or the check fails
+argument of `every` and `always`, must match at least once in the run, or the check fails
 with `check never exercised`. A span renamed in the code then fails the
 check instead of passing it with nothing to judge. To say something never
 happens, write `never(S)`.

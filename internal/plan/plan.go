@@ -75,6 +75,10 @@ const (
 	// CheckEvery: each item of Anchor has an item of Select below it (or,
 	// with Count, a number of them that Count accepts).
 	CheckEvery = "every"
+	// CheckAlways: each item of Anchor is also in Select. It is never of
+	// Anchor & ~Select, so Select cannot select logs when Anchor does: ~
+	// gives spans.
+	CheckAlways = "always"
 	// CheckCount: the number of items of Select in the run is one that
 	// Count accepts.
 	CheckCount = "count"
@@ -328,13 +332,21 @@ func (c *Check) validate() error {
 		if anchor := parse("anchor", c.Anchor); anchor != nil && sel != nil {
 			vars(query.CheckVarsBelow(anchor, sel))
 		}
+	case CheckAlways:
+		if anchor := parse("anchor", c.Anchor); anchor != nil && sel != nil {
+			vars(query.CheckVars(anchor))
+			vars(query.CheckVars(sel))
+			if query.SelectsLogs(anchor) && query.SelectsLogs(sel) {
+				errs = append(errs, fmt.Errorf("check %s: always cannot compare logs with logs, because ~ gives spans: say which logs are wrong with never(log(...))", c.Name))
+			}
+		}
 	default:
 		if sel != nil {
 			vars(query.CheckVars(sel))
 		}
 	}
 	switch c.Kind {
-	case CheckNever, CheckSome, CheckEvery:
+	case CheckNever, CheckSome, CheckEvery, CheckAlways:
 	case CheckCount:
 		if c.Count == nil {
 			errs = append(errs, fmt.Errorf("check %s needs a count", c.Name))

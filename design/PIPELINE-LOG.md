@@ -476,6 +476,39 @@ Checks:
   assignment, `+=`, two loops with one variable and an assignment in a loop are
   errors with the two positions. Local names change freely.
 
+### #65: A builder form for each tree
+
+Checks:
+- For a random tree, a test writes the builder calls in any order, runs them
+  and gets the same tree (5 000 cases). The writer is in the test. It does not
+  use the code that it checks.
+- Each query of the Phase 7 and Phase 9 tests has a builder form with the same
+  result.
+- `~m` holds on a record if and only if `m` does not, also when the record does
+  not have the field; `~~m` makes the tree of `m` (5 000 cases).
+- `always(a, s)` has the verdict of `never(a & ~s)` when `a` matches, and is
+  "never exercised" when it does not (3 000 cases, with incomplete runs).
+
+Departures:
+- The builders are in a new package, `internal/selection`, from this ticket on.
+  #66 asks for a package that the plan can import.
+- The trees have one normal form. A selector has one condition for each field.
+  The conditions are in a fixed order, whatever the order of the arguments. An
+  `and`, `or` or `not` across two fields of one record has no tree of its own:
+  use `&`, `|` and `~` on selections. The generator of the property tests
+  makes this form. As a result the order of the attributes in
+  `testdata/checks.json` changed here.
+- Three additions that the ticket does not list: `both(a, b)` for the node
+  that the text wrote as `a && b`; `m & n` and `m | n` for two matchers on one
+  field; and `var("x") + "200ms"`. Without them some trees have no builder form.
+- `log(...)` accepts `severity_text`.
+- `span:id`, `span:parent_id` and `trace:duration` have no keyword. #67 makes
+  them columns only. A structural selection does their work.
+- `always` refuses `a` and `s` that both select logs. `~s` gives spans, so
+  `a & ~s` would accept a wrong log on a span that also has a correct log.
+- A selection has a maximum of 10 000 parts. A loop that doubles a selection
+  makes a very large tree in few steps, and the step cap does not stop it.
+
 ## Review decisions
 
 These decisions came from the review of

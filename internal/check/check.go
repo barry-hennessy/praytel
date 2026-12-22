@@ -57,7 +57,7 @@ const (
 type View struct {
 	spec    plan.Check
 	sel     query.Expr
-	anchor  query.Expr // every only
+	anchor  query.Expr // every and always
 	anchors []query.Expr
 	format  Format
 
@@ -107,7 +107,7 @@ func New(spec plan.Check, format Format) (*View, error) {
 	if v.sel, err = query.Parse(spec.Select); err != nil {
 		return nil, err
 	}
-	if spec.Kind == plan.CheckEvery {
+	if spec.Kind == plan.CheckEvery || spec.Kind == plan.CheckAlways {
 		if v.anchor, err = query.Parse(spec.Anchor); err != nil {
 			return nil, err
 		}
@@ -116,6 +116,10 @@ func New(spec plan.Check, format Format) (*View, error) {
 	v.anchors = append(v.anchors, Anchors(v.sel)...)
 	if v.anchor != nil {
 		v.anchors = append(v.anchors, Anchors(v.anchor)...)
+	}
+	if spec.Kind == plan.CheckAlways {
+		// The items that break the rule.
+		v.sel = query.Inter{L: v.anchor, R: query.Not{X: v.sel}}
 	}
 	return v, nil
 }
@@ -222,7 +226,7 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 	// definite is a failure that no missing data could undo.
 	definite := false
 	switch v.spec.Kind {
-	case plan.CheckNever:
+	case plan.CheckNever, plan.CheckAlways:
 		if !res.Empty() {
 			// A bad item is bad whatever else is missing.
 			j.outcome, j.evidence, definite = Fail, keys(id, res), true

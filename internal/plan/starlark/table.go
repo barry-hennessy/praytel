@@ -13,21 +13,21 @@ import (
 // table(selection, columns = [...]) is the table view: one row for each
 // selected span, with the fields of its columns ("span:name", "test.name",
 // "resource.service.name", "span:duration", …).
-func tableFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+func (c *compiler) tableFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 	var sv sl.Value
 	var cols *sl.List
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "selection", &sv, "columns", &cols); err != nil {
 		return nil, err
 	}
-	e, err := asSelection(sv)
+	e, err := c.env.Of(b.Name(), sv)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", b.Name(), err)
+		return nil, err
 	}
 	var columns []string
-	for c := range cols.Elements() {
-		s, ok := sl.AsString(c)
+	for col := range cols.Elements() {
+		s, ok := sl.AsString(col)
 		if !ok {
-			return nil, fmt.Errorf("%s: a column is a string, not a %s", b.Name(), c.Type())
+			return nil, fmt.Errorf("%s: a column is a string, not a %s", b.Name(), col.Type())
 		}
 		if err := query.CheckColumn(s); err != nil {
 			return nil, fmt.Errorf("%s: %w", b.Name(), err)
