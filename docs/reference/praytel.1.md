@@ -31,7 +31,7 @@ trace/span tree instead.
 | `--snapshot="tree graph"` | off | Print one deterministic plain-text snapshot of the trace tree and/or component graph (see [Snapshots](#snapshots)). No default: give at least one view, with `=`. Cannot be combined with `--tui`. |
 | `--snapshot-attrs="GLOBS"` | none | Span attributes to show in a snapshot: whitespace-separated key globs, `-` excludes (excludes win). Bare `--snapshot-attrs` shows all; `"-c"` shows all but `c`. Always give a selection with `=`. |
 | `--snapshot-logs` | off | Include log lines (and captured stdout/stderr) in a snapshot. |
-| `-e`, `--execute=CODE\|FILE.star` | none | Declare the outputs in Starlark instead (see [Plans](#plans)). Repeatable; a value ending in `.star` is a file. Cannot be combined with `--tui` or `--snapshot`. |
+| `-e`, `--execute=CODE\|FILE.star` | none | Declare the outputs in Starlark instead (see [Plans](#plans)). A value ending in `.star` is a file. Given once. Cannot be combined with `--tui` or `--snapshot`. |
 | `--print-plan` | off | Print the plan the other flags make, as JSON, and exit. Needs no command. |
 | `--format=text\|ndjson` | `text` | How [checks](#checks) and tables report. |
 
@@ -140,14 +140,24 @@ one trigger and one sink. The mode flags are shorthand for plans;
 joining the parts of an output with `|`:
 
 ```sh
-praytel -e 'snapshot("tree") | final | file("tree.txt") | exit' \
-        -e 'stream() | each | stdout' -- go test -count=1 .
+praytel -e '[ snapshot("tree") | final | file("tree.txt") | exit,
+              stream() | each | stdout ]' -- go test -count=1 .
 ```
+
+`-e` is given once, but a plan can hold more than one output: give a **list** of
+outputs (above), or a script that calls `output(...)` several times. praytel
+runs the command once and feeds that one run's spans and logs to all of the
+outputs together; they are not separate runs. The example above runs `go test`
+once and produces both the file snapshot and the stdout stream from it.
 
 A snippet is an expression (an output, or a list of outputs) or statements
 that call `output(...)`. A `.star` file is statements, and may `load()` other
 `.star` files below the current directory. Scripts run once, before the child
 starts; they cannot read files, the time or random values.
+
+A global name is assigned once: `x = 1` and later `x = 2` (or `x += 1`) at the
+top level is an error. The variable of a top-level loop is a global name too, so
+two top-level loops need two names. In a function, names can be assigned again.
 
 | Part | Builtins |
 |---|---|
@@ -179,12 +189,23 @@ praytel -e 'attrs("test.name") | snapshot("tree") | final | file("testdata/{test
   -- go test -count=1 .
 ```
 
+A plan may have more than one `exit` sink. If the child succeeded, praytel
+exits with the highest code from its sinks and checks: `4` if a check fails,
+`3` if an output is incomplete, and `0` if not. A failed child's code still
+wins.
+
+More than one output may sink to the same stream. If two outputs both write to
+`stdout` (or both to `stderr`), their lines interleave in arrival order; this is
+allowed, not an error. The per-trace `# trace …` header tells traces apart, not
+which output wrote a line, so send outputs to separate files or panes — or one
+to `stdout` and the other to `stderr` — when you need them kept apart.
+
 The mode flags as `-e`:
 
 | Flags | `-e` |
 |---|---|
 | (none) | `stream() \| each \| stdout` |
-| `--tui` | `tree() \| tick \| pane("tree")` and `graph() \| tick \| pane("graph")` |
+| `--tui` | `[tree() \| tick \| pane("tree"), graph() \| tick \| pane("graph")]` |
 | `--snapshot=tree` | `no_attrs() \| snapshot("tree") \| final \| stdout \| exit` |
 | `--snapshot="tree graph" --snapshot-attrs="G" --snapshot-logs` | `attrs("G") \| snapshot("tree", "graph", logs=True) \| final \| stdout \| exit` |
 
@@ -194,9 +215,9 @@ pane. Other outputs can run beside the TUI, but only to files, since the TUI
 owns the terminal:
 
 ```sh
-praytel -e 'tree() | tick | pane("calls")' \
-        -e 'stream() | tick | pane("logs")' \
-        -e 'snapshot("tree") | final | file("trace.txt")' -- ./server
+praytel -e '[ tree()   | tick  | pane("calls"),
+              stream() | tick  | pane("logs"),
+              snapshot("tree") | final | file("trace.txt") ]' -- ./server
 ```
 
 ## Queries

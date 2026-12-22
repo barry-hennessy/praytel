@@ -12,8 +12,7 @@ import (
 func TestExecuteFansOutToTwoOutputs(t *testing.T) {
 	sweet.Run(t, "a snapshot to a file and the stream to stdout in one run", wrapFactory, func(t *testing.T, d wrapDeps) {
 		res := runPraytel(t, d.dir,
-			"-e", `snapshot("tree") | final | file("tree.txt") | exit`,
-			"--execute", `stream() | each | stdout`,
+			"--execute", `[snapshot("tree") | final | file("tree.txt") | exit, stream() | each | stdout]`,
 			"--", childBin, "-export-grpc-span", "-span-name", "child-work")
 		if res.exit != 0 {
 			t.Fatalf("exit=%d stderr=%q", res.exit, res.stderr)
@@ -141,7 +140,7 @@ func TestExecuteErrorNamesThePosition(t *testing.T) {
 	sweet.Run(t, "a bad snippet fails before the child runs", wrapFactory, func(t *testing.T, d wrapDeps) {
 		marker := filepath.Join(d.dir, "ran")
 		res := runPraytel(t, d.dir, "-e", "tree() | stdout", "--", childBin, "-marker", marker)
-		if res.exit != 1 || !strings.Contains(res.stderr, "-e[1]:1:1") || !strings.Contains(res.stderr, "needs a trigger") {
+		if res.exit != 1 || !strings.Contains(res.stderr, "-e:1:1") || !strings.Contains(res.stderr, "needs a trigger") {
 			t.Fatalf("exit=%d stderr=%q", res.exit, res.stderr)
 		}
 		if _, err := os.Stat(marker); err == nil {

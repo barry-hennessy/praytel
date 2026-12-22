@@ -2,6 +2,7 @@ package args_test
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -74,14 +75,14 @@ func TestPrintPlanNeedsNoCommand(t *testing.T) {
 func TestFlagsEqualTheirExecuteForms(t *testing.T) {
 	cases := []struct {
 		flags   []string
-		execute []string
+		execute string
 	}{
-		{nil, []string{`stream() | each | stdout`}},
-		{[]string{"--tui"}, []string{`tree() | tick | pane("tree")`, `graph() | tick | pane("graph")`}},
-		{[]string{"--snapshot=tree"}, []string{`no_attrs() | snapshot("tree") | final | stdout | exit`}},
-		{[]string{"--snapshot=tree graph", "--snapshot-attrs"}, []string{`attrs() | snapshot("tree", "graph") | final | stdout | exit`}},
+		{nil, `stream() | each | stdout`},
+		{[]string{"--tui"}, `[tree() | tick | pane("tree"), graph() | tick | pane("graph")]`},
+		{[]string{"--snapshot=tree"}, `no_attrs() | snapshot("tree") | final | stdout | exit`},
+		{[]string{"--snapshot=tree graph", "--snapshot-attrs"}, `attrs() | snapshot("tree", "graph") | final | stdout | exit`},
 		{[]string{"--snapshot=graph", "--snapshot-attrs=a.* -a.b", "--snapshot-logs"},
-			[]string{`attrs("a.* -a.b") | snapshot("graph", logs = True) | final | stdout | exit`}},
+			`attrs("a.* -a.b") | snapshot("graph", logs = True) | final | stdout | exit`},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.flags, " "), func(t *testing.T) {
@@ -89,11 +90,7 @@ func TestFlagsEqualTheirExecuteForms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var argv []string
-			for _, e := range c.execute {
-				argv = append(argv, "-e", e)
-			}
-			byExecute, err := args.Parse(append(argv, "--", "true"), io.Discard)
+			byExecute, err := args.Parse([]string{"-e", c.execute, "--", "true"}, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,5 +114,36 @@ func TestExecuteExcludesModeFlags(t *testing.T) {
 		if _, err := args.Parse([]string{mode, "-e", "x", "--", "true"}, io.Discard); err == nil {
 			t.Fatalf("%s with -e parsed", mode)
 		}
+	}
+}
+
+// "-e is given one time": a second one, in either spelling, is a usage
+// error that says what to do.
+func TestExecuteIsGivenOnce(t *testing.T) {
+	const a, b = `stream() | each | stdout`, `tree() | final | stderr`
+	for _, argv := range [][]string{{"-e", a, "-e", b}, {"-e", a, "--execute", b}, {"--execute=" + a, "--execute=" + a}} {
+		var errOut bytes.Buffer
+		_, err := args.Parse(append(argv, "--", "true"), &errOut)
+		if !errors.Is(err, args.ErrUsage) {
+			t.Fatalf("%q: error %v, want the usage error", argv, err)
+		}
+		if want := "--execute can be given only once; give a list of outputs or a .star file\n"; errOut.String() != want {
+			t.Fatalf("%q printed %q, want %q", argv, errOut.String(), want)
+		}
+	}
+	if _, err := args.Parse([]string{"-e", " ", "--", "true"}, io.Discard); !errors.Is(err, args.ErrUsage) {
+		t.Fatalf("an empty -e: %v", err)
+	}
+}
+
+// A list expression declares each of its outputs.
+func TestExecuteTakesAListOfOutputs(t *testing.T) {
+	cfg, err := args.Parse([]string{"--print-plan", "-e", `[stream() | each | stdout, tree() | final | stderr]`}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl, err := cfg.Plan()
+	if err != nil || len(pl.Outputs) != 2 {
+		t.Fatalf("%d outputs, %v", len(pl.Outputs), err)
 	}
 }

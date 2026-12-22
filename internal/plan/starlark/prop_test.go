@@ -100,8 +100,8 @@ func anyScript(t *rapid.T) string {
 // and no I/O to read, so compiling it twice cannot differ.
 func TestPropAScriptAlwaysGivesTheSamePlan(t *testing.T) {
 	proptest.Check(t, anyScript, func(rt *rapid.T, script string) {
-		once, onceErr := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
-		again, againErr := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
+		once, onceErr := starlark.Compile(script, t.TempDir(), io.Discard)
+		again, againErr := starlark.Compile(script, t.TempDir(), io.Discard)
 
 		if onceErr != nil || againErr != nil {
 			rt.Fatalf("%s: %v, %v", script, onceErr, againErr)
