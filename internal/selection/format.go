@@ -118,17 +118,17 @@ func formatSelect(e query.Select) string {
 	for _, k := range keywords(e.Kind) {
 		names[k.field] = k.name
 	}
-	for _, c := range conditions(e.Pred) {
-		v := formatMatcher(c.pred, precLowest, true)
-		if name, ok := names[c.field]; ok {
+	for _, c := range Conditions(e.Pred) {
+		v := c.String()
+		if name, ok := names[c.Field]; ok {
 			args = append(args, name+" = "+v)
 			continue
 		}
 		d := "attrs"
-		if c.field.Scope == "resource" {
+		if c.Field.Scope == "resource" {
 			d = "resource"
 		}
-		entries[d] = append(entries[d], syntax.Quote(c.field.Name, false)+": "+v)
+		entries[d] = append(entries[d], syntax.Quote(c.Field.Name, false)+": "+v)
 	}
 	for _, d := range dicts(e.Kind) {
 		if es := entries[d.name]; len(es) > 0 {
@@ -138,24 +138,28 @@ func formatSelect(e query.Select) string {
 	return e.Kind.String() + "(" + strings.Join(args, ", ") + ")"
 }
 
-// condition is what a selector says of one field.
-type condition struct {
-	field query.Field
-	pred  query.Pred
+// Condition is what a selector says of one field.
+type Condition struct {
+	Field query.Field
+	Pred  query.Pred
 }
 
-// conditions are the conditions of a selector's predicate, in its order.
-func conditions(p query.Pred) []condition {
+// String is the condition as the value of its argument, such as "error" or
+// ge(500).
+func (c Condition) String() string { return formatMatcher(c.Pred, precLowest, true) }
+
+// Conditions are the conditions of a selector's predicate, in its order.
+func Conditions(p query.Pred) []Condition {
 	if p == nil {
 		return nil
 	}
 	if f, ok := oneField(p); ok {
-		return []condition{{f, p}}
+		return []Condition{{f, p}}
 	}
 	if and, ok := p.(query.PAnd); ok {
-		return append(conditions(and.L), conditions(and.R)...)
+		return append(Conditions(and.L), Conditions(and.R)...)
 	}
-	return []condition{{query.Field{Name: "?"}, p}} // not of the builders' form
+	return []Condition{{query.Field{Name: "?"}, p}} // not of the builders' form
 }
 
 // oneField is the field that every comparison of p is on.

@@ -656,6 +656,49 @@ Departure:
   marks demands it. In a snapshot, a mark is the last thing that sets the order
   of spans, so a new mark does not move a line.
 
+### #72: Near misses in check failures
+
+Checks:
+- Golden files of 14 checks, as text and as NDJSON
+  (`internal/check/testdata/nearmiss.txt` and `.ndjson`).
+- `TestPropNearMisses` reads the NDJSON report and tests each near miss with
+  the reference evaluator: its identity fields hold, the fields that it shows
+  are the fields that fail, and the selection does not match it. The property
+  also finds candidates in a slow way, so "no candidate" is correct. 6,000
+  cases pass.
+- The order of near misses does not change with the arrival order.
+- Ten runs of a check that passes on 200 traces of 40 spans:
+  49.6 ms before, 43.8 ms after (p = 0.68). 141 more allocations of 3,300, all
+  in the parser of the selection, and none for each trace.
+- 13 of 14 deliberate faults make a test fail. The other one removes an early
+  return that only saves time.
+
+Decisions:
+- A near miss explains a check that has too few spans: `some`, a count that is
+  too low, `every`, `always`, and an anchor that never matched. A check that
+  fails because it found too much (`never`, `at_most`) shows the spans it
+  found, and has no near miss.
+- Log selectors have no identity field. A check of logs only has no near miss
+  and no "no candidate" line.
+- `~eq("x")` and `exists()` on a name do not identify a span: almost all spans
+  match them.
+- `every` looks first below the anchor that failed, and with the values that
+  the anchor gives to variables. `always` looks only at the spans that break
+  the rule.
+- A selector below `~` is not used. The check does not want a match of it.
+- The trace label uses the attribute of the first span whose key ends in `id`
+  (`order.id`), and the start of the trace ID if there is none.
+
+Departure:
+- The header of the report does not change (`praytel: check NAME: FAIL`). The
+  design shows `FAIL NAME: 0 matched` on one line.
+
+Repaired:
+- An anchor inside `has` that uses a variable of the first argument of `every`
+  was judged without the value of the variable. The check then failed with
+  "check never exercised" although the anchor matched. This fault was there
+  before this milestone (`TestAnAnchorSeesTheVariables`).
+
 ## Review decisions
 
 These decisions came from the review of
