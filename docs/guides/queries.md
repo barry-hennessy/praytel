@@ -238,7 +238,7 @@ encode = span(name = "Handler.Encode")
 
 output(
     where(between(decode, encode))
-    | snapshot(sections = ["tree"])
+    | snapshot("tree")
     | final
     | file("testdata/handler.golden"),
 )

@@ -217,14 +217,14 @@ The `--snapshot` flag already compiles to a plan
 Starlark form is the same plan:
 
 ```sh
-praytel -e 'snapshot(sections = ["tree", "logs"]) | final | file("testdata/run.golden")' -- go test ./...
+praytel -e 'snapshot("tree", logs = True) | final | file("testdata/run.golden")' -- go test ./...
 ```
 
 As a file:
 
 ```python
 # golden.star
-output(snapshot(sections = ["tree", "logs"]) | final | file("testdata/run.golden"))
+output(snapshot("tree", logs = True) | final | file("testdata/run.golden"))
 ```
 
 This design changes only the text of a `where` stage in the plan. The plan
@@ -248,7 +248,7 @@ encode = span(name = "Handler.Encode")
 
 output(
     where(between(decode, encode))
-    | snapshot(sections = ["tree"])
+    | snapshot("tree")
     | final
     | file("testdata/handler.golden"),
 )
