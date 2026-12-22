@@ -68,6 +68,9 @@ type (
 	// Within is within(X), which is X | X >> span(): the items of X and the
 	// spans below them.
 	Within struct{ X Expr }
+	// Path is path(X), which is X | X >> span() | span() << X: the items of X
+	// and the spans below and above them.
+	Path struct{ X Expr }
 	// Between is between(From, To), which is within(From) & (To | span() <<
 	// To): the spans from an item of From down to an item of To, both ends
 	// included.
@@ -94,6 +97,7 @@ func (Desc) expr()    {}
 func (Above) expr()   {}
 func (Before) expr()  {}
 func (Within) expr()  {}
+func (Path) expr()    {}
 func (Between) expr() {}
 
 // Parts are the queries that e is made of, none for a Select.
@@ -118,6 +122,8 @@ func Parts(e Expr) []Expr {
 	case Before:
 		return []Expr{e.X, e.Later}
 	case Within:
+		return []Expr{e.X}
+	case Path:
 		return []Expr{e.X}
 	case Between:
 		return []Expr{e.From, e.To}

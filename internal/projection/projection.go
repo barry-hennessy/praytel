@@ -18,9 +18,12 @@ import (
 
 // Span is one span as the events have described it so far.
 type Span struct {
-	ID        string
-	TraceID   string
-	ParentID  string
+	ID       string
+	TraceID  string
+	ParentID string
+	// Elided is true where a stage shows the span below an ancestor that is
+	// not its parent, because it hides the spans between them.
+	Elided    bool
 	Name      string
 	Component string
 	// StatusMsg is the status message or, for a span in error with none, the

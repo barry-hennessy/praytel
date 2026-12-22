@@ -80,6 +80,12 @@ A stage operates in one of two places:
 
 Each stage gives the two forms. A stage must not remove a control event.
 
+`where(s)` shows the spans in `s` and no other span. A span whose parent is
+hidden connects to its nearest ancestor on show, and the tree writes `…` on
+that line. A lens is a function that gets a selection and gives a larger one,
+for example `path(m)`. Starlark calls it when it makes the plan. The plan
+holds only the selection that results.
+
 ## Two types of query
 
 A record-local query can make a decision when the event arrives. Thus a
@@ -175,7 +181,7 @@ The `|` operator connects the parts of an output. Praytel defines `|` on its
 own Starlark types. Example:
 
 ```sh
-praytel -e 'where(span(status = "error")) | tree() | settled | stderr' -- ./server
+praytel -e 'where(path(span(status = "error"))) | tree() | settled | stderr' -- ./server
 ```
 
 Starlark runs one time when praytel starts. In the TUI, Starlark runs again
@@ -234,6 +240,7 @@ Use these operators to make a new selection:
 | `a << b` | The items in `a` with an item of `b` below them. |
 | `a.before(b)` | The items in `a` that have a later sibling in `b`. |
 | `within(a)` | `a \| a >> span()` |
+| `path(a)` | `within(a) \| span() << a` |
 | `between(a, b)` | `within(a) & (b \| span() << b)` |
 | `both(a, b)` | The items of `a` and of `b`, if the trace has items of the two. |
 | `count(a, at_least = n)` | The items of `a`, if the trace has that number of them. `at_most` and `exactly` are also bounds. |

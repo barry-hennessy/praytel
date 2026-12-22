@@ -173,8 +173,7 @@ func TestPropReadingThroughAStageLeavesTheProjectionAlone(t *testing.T) {
 	})
 }
 
-// "where shows each selected span in place: with its ancestors and
-// descendants and their logs." So what the where stage holds, a view can
+// What the where stage holds, a view can
 // show: each log it holds is on a span it holds, and the tree drawn from
 // it prints that log and no other.
 func TestPropWhatWhereSelectsTheTreeShows(t *testing.T) {

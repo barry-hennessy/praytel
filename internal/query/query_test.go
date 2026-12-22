@@ -96,6 +96,7 @@ func TestEval(t *testing.T) {
 		{`log() << span(status = "error")`, "checkout"},
 		{`within(span(name = "query"))`, "cache db"},
 		{`within(log(body = "retrying"))`, "cache checkout db"},
+		{`path(span(name = "query"))`, "cache checkout db front"},
 		{`between(span(name = "checkout"), span(name = "query"))`, "checkout db"},
 		{`between(span(name = "checkout"), span(name = "health"))`, ""},
 		{`between(span(name = "query"), span(name = "query"))`, "db"},
@@ -130,7 +131,7 @@ func TestEvalLogsEvidence(t *testing.T) {
 func TestPath(t *testing.T) {
 	tr := tree()
 	e := build(t, `span(name = "checkout")`)
-	keep := tr.Path(query.Eval(e, tr))
+	keep := query.Eval(query.Path{X: e}, tr).Spans
 	if got := strings.Join(slices.Sorted(maps.Keys(keep)), " "); got != "cache checkout db front" {
 		t.Fatalf("path %q", got)
 	}

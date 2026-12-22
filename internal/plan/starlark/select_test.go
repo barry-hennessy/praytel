@@ -2,6 +2,9 @@ package starlark_test
 
 import (
 	"io"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -77,5 +80,30 @@ func TestStreamWhereNeedsSingleLogs(t *testing.T) {
 	_, err := starlark.Compile(`where(span(name = "x") >> log()) | stream() | each | stdout`, t.TempDir(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "the stream can only keep logs one at a time") {
 		t.Fatalf("a structural query on the stream: %v", err)
+	}
+}
+
+// A lens is a function from a selection to a larger one. From a module it
+// makes the same plan as the same lens in place.
+func TestALensFromAModuleIsTheLensInPlace(t *testing.T) {
+	const lens = "def with_callers(m):\n    return m | span() << m\n"
+	const use = "output(where(with_callers(span(status = \"error\"))) | tree() | final | stdout)\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lenses.star"), []byte(lens), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inPlace, err := starlark.Compile(lens+use, dir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := starlark.Compile("load(\"lenses.star\", \"with_callers\")\n"+use, dir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(inPlace, loaded) {
+		t.Fatalf("in place %+v\nloaded   %+v", inPlace, loaded)
+	}
+	if got, want := loaded.Outputs[0].Stages[0].Query, `span(status = "error") | span() << span(status = "error")`; got != want {
+		t.Fatalf("the plan holds %s, want %s", got, want)
 	}
 }

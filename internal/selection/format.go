@@ -84,6 +84,8 @@ func format(e query.Expr, outer int) string {
 		return format(e.X, precPrimary) + ".before(" + Format(e.Later) + ")"
 	case query.Within:
 		return "within(" + Format(e.X) + ")"
+	case query.Path:
+		return "path(" + Format(e.X) + ")"
 	case query.Between:
 		return "between(" + FormatAll(e.From, e.To) + ")"
 	case query.Count:
