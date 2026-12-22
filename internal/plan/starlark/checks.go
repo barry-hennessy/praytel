@@ -44,16 +44,16 @@ func statement(kind, args string, given string) string {
 }
 
 // never(s, name = "") and some(s, name = "").
-func neverSomeFn(kind string) builtinFn {
+func (c *compiler) neverSomeFn(kind string) builtinFn {
 	return func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 		var v sl.Value
 		var name string
 		if err := sl.UnpackArgs(b.Name(), args, kwargs, "selection", &v, "name?", &name); err != nil {
 			return nil, err
 		}
-		e, err := asSelection(v)
+		e, err := c.env.Of(b.Name(), v)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", b.Name(), err)
+			return nil, err
 		}
 		q := query.Format(e)
 		_, err = declare(th, b.Name(), plan.Check{Kind: kind, Select: q, Name: statement(kind, q, name)})
@@ -82,7 +82,7 @@ func (c *count) statement() string {
 	return fmt.Sprintf("%s(%d, %s)", c.op, c.n, query.Format(c.sel))
 }
 
-func countFn(op string) builtinFn {
+func (c *compiler) countFn(op string) builtinFn {
 	return func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 		var n int
 		var v sl.Value
@@ -93,35 +93,35 @@ func countFn(op string) builtinFn {
 		if n < 0 {
 			return nil, fmt.Errorf("%s: a count cannot be negative", b.Name())
 		}
-		e, err := asSelection(v)
+		e, err := c.env.Of(b.Name(), v)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", b.Name(), err)
+			return nil, err
 		}
-		c := &count{op: op, n: n, sel: e, name: name}
+		cv := &count{op: op, n: n, sel: e, name: name}
 		if _, ok := th.Local(collectorKey).(*compiler); ok {
 			// Declared now, so it holds its place among the checks; every()
 			// takes it back if it is given there.
-			c.decl, _ = declare(th, b.Name(), plan.Check{
+			cv.decl, _ = declare(th, b.Name(), plan.Check{
 				Kind:   plan.CheckCount,
 				Select: query.Format(e),
 				Count:  &plan.Count{Op: op, N: n},
 				Name:   statement(op, fmt.Sprintf("%d, %s", n, query.Format(e)), name),
 			})
 		}
-		return c, nil
+		return cv, nil
 	}
 }
 
 // every(anchor, has = s or count, name = "").
-func everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+func (comp *compiler) everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 	var av, hv sl.Value
 	var name string
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "anchor", &av, "has", &hv, "name?", &name); err != nil {
 		return nil, err
 	}
-	anchor, err := asSelection(av)
+	anchor, err := comp.env.Of(b.Name()+": anchor", av)
 	if err != nil {
-		return nil, fmt.Errorf("%s: anchor: %w", b.Name(), err)
+		return nil, err
 	}
 	c := plan.Check{Kind: plan.CheckEvery, Anchor: query.Format(anchor)}
 	var has string
@@ -133,14 +133,36 @@ func everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl
 		c.Count = &plan.Count{Op: cv.op, N: cv.n}
 		has = cv.statement()
 	} else {
-		sel, err := asSelection(hv)
+		sel, err := comp.env.Of(b.Name()+": has", hv)
 		if err != nil {
-			return nil, fmt.Errorf("%s: has: %w", b.Name(), err)
+			return nil, err
 		}
 		c.Select = query.Format(sel)
 		has = c.Select
 	}
 	c.Name = statement("every", c.Anchor+", has = "+has, name)
+	_, err = declare(th, b.Name(), c)
+	return sl.None, err
+}
+
+// always(a, s, name = ""): each item of a is also in s. It is
+// never(a & ~s) with a as the anchor.
+func (comp *compiler) alwaysFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+	var av, sv sl.Value
+	var name string
+	if err := sl.UnpackArgs(b.Name(), args, kwargs, "anchor", &av, "selection", &sv, "name?", &name); err != nil {
+		return nil, err
+	}
+	anchor, err := comp.env.Of(b.Name()+": anchor", av)
+	if err != nil {
+		return nil, err
+	}
+	sel, err := comp.env.Of(b.Name(), sv)
+	if err != nil {
+		return nil, err
+	}
+	c := plan.Check{Kind: plan.CheckAlways, Anchor: query.Format(anchor), Select: query.Format(sel)}
+	c.Name = statement("always", c.Anchor+", "+c.Select, name)
 	_, err = declare(th, b.Name(), c)
 	return sl.None, err
 }

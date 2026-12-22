@@ -212,6 +212,9 @@ func FuzzSnippet(f *testing.F) {
 		"o = tree() | tick\noutput(o | pane(\"x\"))",
 		`attrs("a -b") | no_attrs() | file("x")`,
 		`[1, stdout][1] | each`,
+		`never(span(attrs = {"a": ge(5) & ~eq(7), "b": exists()}, resource = {"c": lt("d")}))`,
+		`always(span(kind = "server"), span(status = ~eq("error")))`,
+		`some(both(count(span(name = "x"), at_least = 1, at_most = 3), log(severity_text = gt("a") | le("b"))))`,
 	} {
 		f.Add(s)
 	}

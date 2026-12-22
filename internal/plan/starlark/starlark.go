@@ -18,6 +18,7 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/barry-hennessy/praytel/internal/plan"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // fileOptions lets scripts use top-level loops and conditionals (to make
@@ -34,7 +35,7 @@ var fileOptions = &syntax.FileOptions{
 // value that ends with ".star" is a path to a file, relative to dir; any
 // other value is Starlark code. print() writes to stdout's neighbour, w.
 func Compile(src, dir string, w io.Writer) (plan.Plan, error) {
-	c := &compiler{dir: dir, print: w, modules: map[string]*module{}}
+	c := newCompiler(dir, w)
 	var err error
 	if strings.HasSuffix(src, ".star") {
 		err = c.file(src)
@@ -59,6 +60,15 @@ type compiler struct {
 	print   io.Writer
 	outputs []*located
 	modules map[string]*module
+
+	env         *selection.Env
+	predeclared sl.StringDict
+}
+
+func newCompiler(dir string, w io.Writer) *compiler {
+	c := &compiler{dir: dir, print: w, modules: map[string]*module{}, env: selection.NewEnv()}
+	c.predeclared = c.builtins()
+	return c
 }
 
 type module struct {
@@ -90,13 +100,13 @@ func (c *compiler) thread(name string, collect bool) *sl.Thread {
 
 func (c *compiler) snippet(name, src string) error {
 	if _, err := fileOptions.ParseExpr(name, src, 0); err == nil {
-		v, err := sl.EvalOptions(fileOptions, c.thread(name, true), name, src, predeclared)
+		v, err := sl.EvalOptions(fileOptions, c.thread(name, true), name, src, c.predeclared)
 		if err != nil {
 			return scriptError(err)
 		}
 		return c.addValue(v, syntax.MakePosition(&name, 1, 1))
 	}
-	_, err := sl.ExecFileOptions(fileOptions, c.thread(name, true), name, src, predeclared)
+	_, err := sl.ExecFileOptions(fileOptions, c.thread(name, true), name, src, c.predeclared)
 	return scriptError(err)
 }
 
@@ -110,7 +120,7 @@ func (c *compiler) file(p string) error {
 	if err != nil {
 		return fmt.Errorf("--execute %s: %w", p, err)
 	}
-	_, err = sl.ExecFileOptions(fileOptions, c.thread(p, true), p, src, predeclared)
+	_, err = sl.ExecFileOptions(fileOptions, c.thread(p, true), p, src, c.predeclared)
 	return scriptError(err)
 }
 
@@ -132,7 +142,7 @@ func (c *compiler) load(_ *sl.Thread, name string) (sl.StringDict, error) {
 	c.modules[clean] = m
 	src, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(clean)))
 	if err == nil {
-		m.globals, err = sl.ExecFileOptions(fileOptions, c.thread(clean, false), clean, src, predeclared)
+		m.globals, err = sl.ExecFileOptions(fileOptions, c.thread(clean, false), clean, src, c.predeclared)
 	}
 	m.err, m.loading = err, false
 	return m.globals, m.err
