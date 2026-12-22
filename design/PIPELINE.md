@@ -155,8 +155,12 @@ Two front-ends make a plan:
 
 ## The `--execute` flag
 
-The flag `--execute` (short form `-e`) accepts Starlark. You can use the flag
-more than one time. All values go into one plan.
+The flag `--execute` (short form `-e`) accepts one Starlark value: a snippet or
+a `.star` file. A plan can still hold more than one output: give a list of
+outputs, or a script that calls `output(...)` more than one time. Praytel runs
+the command one time and gives that run to each output. They are not separate
+runs. If two outputs have the same stream as their sink (for example two to
+`stdout`), their lines are mixed in arrival order.
 
 - If the value ends with `.star`, praytel reads the file at that path. If the
   file is not there, praytel shows an error.
@@ -178,6 +182,10 @@ Starlark runs one time when praytel starts. In the TUI, Starlark runs again
 when a file changes or when the user changes a query. The script calls
 builtins. The builtins make plan values. Then Starlark stops. Starlark does
 not see events.
+
+A global name gets a value one time, as in Bazel. A second assignment to a
+global name is an error. A loop variable at the top level is a global name. In a
+function, a second assignment is permitted.
 
 Starlark gives these functions:
 - Variables and functions.
@@ -318,3 +326,7 @@ every(span(attrs = {"test.name": "TestDouble", "input": x}),
 We do not give Starlark functions that run on each trace. We add this
 function only if a real case cannot use variables, counts and the other
 query expressions.
+
+We do not merge several `--execute` values into one plan. Give `-e` one time.
+A second `-e` is a usage error. We can let `-e` repeat later if a real case
+needs a committed `.star` file and an inline output in the same run.

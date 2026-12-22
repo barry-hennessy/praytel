@@ -50,12 +50,13 @@ type Config struct {
 	// It does not need a command.
 	PrintPlan bool
 
-	// Execute is each --execute (-e) value in order: Starlark code, or a
-	// path to a .star file. It replaces the mode flags.
-	Execute []string
+	// Execute is the --execute (-e) value: Starlark code, or a path to a
+	// .star file. It replaces the mode flags.
+	Execute string
 }
 
-// executeFlag collects every --execute and -e value.
+// executeFlag collects every --execute and -e value, so that Parse can
+// refuse a second one.
 type executeFlag []string
 
 func (f *executeFlag) String() string { return strings.Join(*f, " ") }
@@ -63,6 +64,18 @@ func (f *executeFlag) String() string { return strings.Join(*f, " ") }
 func (f *executeFlag) Set(s string) error {
 	*f = append(*f, s)
 	return nil
+}
+
+func (f executeFlag) code() (string, error) {
+	switch {
+	case len(f) == 0:
+		return "", nil
+	case len(f) > 1:
+		return "", errors.New("--execute can be given only once; give a list of outputs or a .star file")
+	case strings.TrimSpace(f[0]) == "":
+		return "", errors.New("--execute needs Starlark code or a .star file")
+	}
+	return f[0], nil
 }
 
 // attrsFlag is --snapshot-attrs. It is a boolean flag so that the bare form
@@ -145,7 +158,7 @@ func Parse(args []string, errOut io.Writer) (Config, error) {
 	snapshotLogs := fs.Bool("snapshot-logs", false, "include log lines in a snapshot")
 	printPlan := fs.Bool("print-plan", false, "print the plan the other flags make, as JSON, and exit")
 	var execute executeFlag
-	fs.Var(&execute, "execute", "Starlark that declares the outputs, or a path to a .star file; repeatable")
+	fs.Var(&execute, "execute", "Starlark that declares the outputs, or a path to a .star file")
 	fs.Var(&execute, "e", "short for --execute")
 
 	if err := fs.Parse(flags); err != nil {
@@ -178,7 +191,12 @@ func Parse(args []string, errOut io.Writer) (Config, error) {
 		return Config{}, ErrUsage
 	}
 
-	if len(execute) > 0 && (*tuiMode || set["snapshot"]) {
+	code, err := execute.code()
+	if err != nil {
+		fmt.Fprintln(errOut, err)
+		return Config{}, ErrUsage
+	}
+	if code != "" && (*tuiMode || set["snapshot"]) {
 		fmt.Fprintln(errOut, "--execute cannot be combined with --tui or --snapshot")
 		return Config{}, ErrUsage
 	}
@@ -211,7 +229,7 @@ func Parse(args []string, errOut io.Writer) (Config, error) {
 		snapshotGlobs: globsOf(attrs),
 
 		PrintPlan: *printPlan,
-		Execute:   execute,
+		Execute:   code,
 	}, nil
 }
 

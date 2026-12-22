@@ -10,7 +10,7 @@ import (
 // Plan is the plan the flags make: the Starlark of --execute, or the mode
 // flags, which are shorthand for plans. See design/PIPELINE.md.
 func (c Config) Plan() (plan.Plan, error) {
-	if len(c.Execute) > 0 {
+	if c.Execute != "" {
 		return starlark.Compile(c.Execute, ".", os.Stderr)
 	}
 	p := c.flagPlan()

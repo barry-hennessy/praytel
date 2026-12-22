@@ -457,6 +457,44 @@ Departures:
 To know:
 - The comparison found no mistake in the evaluator of Phase 9.
 
+### #64: `-e` is given one time
+
+Checks:
+- A second `-e` or `--execute` prints the message of the ticket and is a usage
+  error. One `-e` with a list declares each output. Each mode flag gives the
+  same plan as its one `-e` form.
+- No plan golden changed.
+
+Departures:
+- An empty `-e` is a usage error too. Before, it failed later with "declared no
+  outputs".
+
+### #78: No global reassignment
+
+Checks:
+- Seven programs, each as `-e`, as a file and as a loaded module: a second
+  assignment, `+=`, two loops with one variable and an assignment in a loop are
+  errors with the two positions. Local names change freely.
+
+## Review decisions
+
+These decisions came from the review of
+[Starlark queries](STARLARK-QUERIES.md), in December 2026.
+
+Decisions:
+- More than one `exit` sink is permitted. The rule stays: a failed child's
+  code wins; if not, praytel exits with the highest code from its sinks and
+  checks. A plan with more than one `exit` sink is not rejected.
+- `-e` is given one time. The code must reject a second `-e` as a usage
+  error.
+
+To know:
+- When the child fails, each `exit` sink of a snapshot output replays the
+  child's captured output to stderr (`exitSink.Close` in
+  `internal/pipeline/sink.go`). Thus two such sinks print it two times. A
+  check output does not replay. This is from a read
+  of the code; no test covers it and it is not fixed.
+
 ## Commits
 
 Phases 1, 2 and 3 are commits on their branches, pushed. From Phase 4 on,

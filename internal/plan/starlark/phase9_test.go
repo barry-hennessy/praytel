@@ -55,7 +55,7 @@ x = var("x")
 every(span(attrs = {"test.name": "TestDouble", "input": x}), has = span(attrs = {"output": x * 2}))
 output(table(span(name = "test.TestDouble"), columns = ["input", "span:duration"]) | final | stdout)
 `
-	p, err := starlark.Compile([]string{src}, t.TempDir(), io.Discard)
+	p, err := starlark.Compile(src, t.TempDir(), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ output(table(span(name = "test.TestDouble"), columns = ["input", "span:duration"
 	if tv.Kind != plan.ViewTable || len(tv.Columns) != 2 {
 		t.Fatalf("table %+v", tv)
 	}
-	if _, err := starlark.Compile([]string{`table(span(), columns = ["span:nope"]) | final | stdout`}, t.TempDir(), io.Discard); err == nil {
+	if _, err := starlark.Compile(`table(span(), columns = ["span:nope"]) | final | stdout`, t.TempDir(), io.Discard); err == nil {
 		t.Fatal("a bad column compiled")
 	}
 }
