@@ -591,6 +591,32 @@ Notes:
   that a module makes with `at_least`, `at_most` or `exactly` joins the plan
   when the script gives it to `output`. Before, it was lost with no error.
 
+### #70: Structure operators
+
+Checks:
+- The generator makes the new nodes, and the evaluator agrees with the
+  reference (3 000 cases). The reference evaluates `within` and `between` as
+  their long forms, and `a << b` and `a.before(b)` one pair of spans at a time.
+- Properties: `a << b` against `a >> b` for each item of `a`; `before` against
+  `after` for each parent; the two shorthands against their long forms.
+- Incomplete traces: the runs of these properties have parents that never
+  arrived, parent cycles and placeholders, as for `>>`.
+
+Decisions:
+- Canonical text keeps the shorthand. The tree has nodes for `within` and
+  `between`. Thus a plan is short, and praytel evaluates the inner selection
+  one time.
+- In `a << b` and `a.before(b)`, `a` binds a variable and `b` uses it. The rule
+  is the same for each relation: the upper or the earlier side binds.
+- Anchors of a check: the left side of `<<`, the argument of `within`, and the
+  two ends of `between`. The long form of `between(a, b)` has only `a` as an
+  anchor. We add `b`, because a check in a scope with no end also examines
+  nothing.
+
+Departure:
+- The anchor rule now also finds the relations inside `after` and `count`.
+  Before, `never(count(a >> b, at_least = 2))` passed if `a` never matched.
+
 ## Review decisions
 
 These decisions came from the review of

@@ -84,6 +84,10 @@ func TestBuildersMakeTheirTrees(t *testing.T) {
 		"~" + A:                          query.Not{X: a},
 		B + ".child_of(" + A + ")":       query.Child{Parent: a, Kid: b},
 		B + ".after(" + A + ")":          query.After{Prev: a, Next: b},
+		A + " << " + B:                   query.Above{X: a, Below: b},
+		A + ".before(" + B + ")":         query.Before{X: a, Later: b},
+		"within(" + A + ")":              query.Within{X: a},
+		"between(" + A + ", " + B + ")":  query.Between{From: a, To: b},
 		"both(" + A + ", " + B + ")":     query.Both{L: a, R: b},
 		"count(" + A + ", at_least = 2)": query.Count{X: a, Op: query.Ge, N: 2},
 		"count(" + A + ", at_most = 2)":  query.Count{X: a, Op: query.Le, N: 2},
@@ -218,6 +222,14 @@ func (c calls) expr(e query.Expr) string {
 		return c.expr(e.Kid) + ".child_of(" + c.expr(e.Parent) + ")"
 	case query.After:
 		return c.expr(e.Next) + ".after(other = " + c.expr(e.Prev) + ")"
+	case query.Above:
+		return "(" + c.expr(e.X) + " << " + c.expr(e.Below) + ")"
+	case query.Before:
+		return c.expr(e.X) + ".before(" + c.expr(e.Later) + ")"
+	case query.Within:
+		return "within(" + c.expr(e.X) + ")"
+	case query.Between:
+		return "between(end = " + c.expr(e.To) + ", start = " + c.expr(e.From) + ")"
 	case query.Desc:
 		return "(" + c.expr(e.Anc) + " >> " + c.expr(e.Kid) + ")"
 	case query.Count:

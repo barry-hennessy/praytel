@@ -125,24 +125,27 @@ func New(spec plan.Check, format Format) (*View, error) {
 	return v, nil
 }
 
-// Anchors are the selections that set the scope of a query: the left side
-// of each > and >>. Each must match in the run, or the check never ran.
+// Anchors are the selections that set the scope of a query: the upper side
+// of each relation between a span and what is below it, and the two ends of
+// between. Each must match in the run, or the check never ran.
 func Anchors(e query.Expr) []query.Expr {
+	var out []query.Expr
 	switch e := e.(type) {
 	case query.Child:
-		return append(append([]query.Expr{e.Parent}, Anchors(e.Parent)...), Anchors(e.Kid)...)
+		out = append(out, e.Parent)
 	case query.Desc:
-		return append(append([]query.Expr{e.Anc}, Anchors(e.Anc)...), Anchors(e.Kid)...)
-	case query.Both:
-		return append(Anchors(e.L), Anchors(e.R)...)
-	case query.Either:
-		return append(Anchors(e.L), Anchors(e.R)...)
-	case query.Inter:
-		return append(Anchors(e.L), Anchors(e.R)...)
-	case query.Not:
-		return Anchors(e.X)
+		out = append(out, e.Anc)
+	case query.Above:
+		out = append(out, e.X)
+	case query.Within:
+		out = append(out, e.X)
+	case query.Between:
+		out = append(out, e.From, e.To)
 	}
-	return nil
+	for _, p := range query.Parts(e) {
+		out = append(out, Anchors(p)...)
+	}
+	return out
 }
 
 // Observe judges nothing: a check judges whole traces. It records what

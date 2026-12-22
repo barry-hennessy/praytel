@@ -202,22 +202,14 @@ func Contents(r projection.Reader) string {
 	return strings.Join(lines, "\n")
 }
 
-// IsStructural reports whether the query uses the relation between spans:
-// > or >>.
+// IsStructural reports whether the query uses the relation of a span to the
+// spans above or below it.
 func IsStructural(e query.Expr) bool {
-	switch e := e.(type) {
-	case query.Child, query.Desc:
+	switch e.(type) {
+	case query.Child, query.Desc, query.Above, query.Within, query.Between:
 		return true
-	case query.Not:
-		return IsStructural(e.X)
-	case query.Both:
-		return IsStructural(e.L) || IsStructural(e.R)
-	case query.Either:
-		return IsStructural(e.L) || IsStructural(e.R)
-	case query.Inter:
-		return IsStructural(e.L) || IsStructural(e.R)
 	}
-	return false
+	return slices.ContainsFunc(query.Parts(e), IsStructural)
 }
 
 func anyStages(t *rapid.T, draw func(*rapid.T) plan.Stage) []plan.Stage {

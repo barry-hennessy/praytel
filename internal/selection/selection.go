@@ -36,10 +36,12 @@ func (v *Env) Builtins() sl.StringDict {
 	out := sl.StringDict{}
 	for name, fn := range map[string]builtinFn{
 		// Selections.
-		"span":  v.selectorFn(query.KindSpan),
-		"log":   v.selectorFn(query.KindLog),
-		"both":  v.bothFn,
-		"count": v.countFn,
+		"span":    v.selectorFn(query.KindSpan),
+		"log":     v.selectorFn(query.KindLog),
+		"both":    v.twoFn("a", "b", func(a, b query.Expr) query.Expr { return query.Both{L: a, R: b} }),
+		"within":  v.withinFn,
+		"between": v.twoFn("start", "end", func(a, b query.Expr) query.Expr { return query.Between{From: a, To: b} }),
+		"count":   v.countFn,
 
 		// Matchers.
 		"exists":       v.existsFn,
@@ -106,7 +108,7 @@ func (v *Env) selection(e query.Expr, parts ...Selection) (sl.Value, error) {
 }
 
 // Binary: a & b (items in both), a | b (items in either), a >> b (items of b
-// below an item of a).
+// below an item of a), a << b (items of a with an item of b below them).
 func (s Selection) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, error) {
 	other, ok := y.(Selection)
 	if !ok {
@@ -123,6 +125,8 @@ func (s Selection) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, 
 		return s.env.selection(query.Either{L: l.Expr, R: r.Expr}, l, r)
 	case syntax.GTGT:
 		return s.env.selection(query.Desc{Anc: l.Expr, Kid: r.Expr}, l, r)
+	case syntax.LTLT:
+		return s.env.selection(query.Above{X: l.Expr, Below: r.Expr}, l, r)
 	}
 	return nil, nil
 }
@@ -136,10 +140,11 @@ func (s Selection) Unary(op syntax.Token) (sl.Value, error) {
 }
 
 // AttrNames are the methods of a selection.
-func (s Selection) AttrNames() []string { return []string{"after", "child_of"} }
+func (s Selection) AttrNames() []string { return []string{"after", "before", "child_of"} }
 
 // Attr: b.child_of(a), the items of b whose parent is in a; b.after(a),
-// the items of b with an earlier sibling in a.
+// the items of b with an earlier sibling in a; a.before(b), the items of a
+// with a later sibling in b.
 func (s Selection) Attr(name string) (sl.Value, error) {
 	var relate func(other query.Expr) query.Expr
 	switch name {
@@ -147,6 +152,8 @@ func (s Selection) Attr(name string) (sl.Value, error) {
 		relate = func(a query.Expr) query.Expr { return query.Child{Parent: a, Kid: s.Expr} }
 	case "after":
 		relate = func(a query.Expr) query.Expr { return query.After{Prev: a, Next: s.Expr} }
+	case "before":
+		relate = func(b query.Expr) query.Expr { return query.Before{X: s.Expr, Later: b} }
 	default:
 		return nil, nil
 	}
@@ -179,21 +186,38 @@ func (v *Env) of(fn string, x sl.Value) (Selection, error) {
 	return Selection{}, fmt.Errorf("%s: want a selection such as span(name = \"GET\"), not a %s", fn, x.Type())
 }
 
-// both(a, b): the items of a and of b, in a trace that has some of each.
-func (v *Env) bothFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
-	var x, y sl.Value
-	if err := sl.UnpackArgs(b.Name(), args, kwargs, "a", &x, "b", &y); err != nil {
+// twoFn is a builder of two selections: both(a, b), the items of a and of b
+// in a trace that has some of each, and between(a, b), the spans from an
+// item of a down to an item of b.
+func (v *Env) twoFn(first, second string, make func(a, b query.Expr) query.Expr) builtinFn {
+	return func(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+		var x, y sl.Value
+		if err := sl.UnpackArgs(b.Name(), args, kwargs, first, &x, second, &y); err != nil {
+			return nil, err
+		}
+		l, err := v.of(b.Name(), x)
+		if err != nil {
+			return nil, err
+		}
+		r, err := v.of(b.Name(), y)
+		if err != nil {
+			return nil, err
+		}
+		return v.selection(make(l.Expr, r.Expr), l, r)
+	}
+}
+
+// within(a): the items of a and the spans below them.
+func (v *Env) withinFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+	var x sl.Value
+	if err := sl.UnpackArgs(b.Name(), args, kwargs, "selection", &x); err != nil {
 		return nil, err
 	}
-	l, err := v.of(b.Name(), x)
+	s, err := v.of(b.Name(), x)
 	if err != nil {
 		return nil, err
 	}
-	r, err := v.of(b.Name(), y)
-	if err != nil {
-		return nil, err
-	}
-	return v.selection(query.Both{L: l.Expr, R: r.Expr}, l, r)
+	return v.selection(query.Within{X: s.Expr}, s)
 }
 
 // count(s, at_least = , at_most = , exactly = ): the items of s, in a trace
