@@ -1,6 +1,6 @@
 ---
 title: Starlark queries
-summary: A proposed alternative to the query text of Phases 7 to 9. Starlark builders are the only query language. Go keeps the query tree and evaluates it. A golden file and the TUI prompt use the same language.
+summary: A proposed alternative to the query text of Phases 7 to 9. Starlark builders are the only query language. Go keeps the query tree and evaluates it. A golden file and the TUI prompt use the same language. The TUI prompt edits the program of the current pane.
 weight: 83
 ---
 
@@ -28,7 +28,7 @@ The same language then does these jobs:
 
 1. A golden file of a full run.
 2. A golden file of part of a run, between two spans.
-3. A prompt in the TUI, as a REPL.
+3. A prompt in the TUI, which edits the program of the current pane.
 
 ## Terms
 
@@ -42,6 +42,7 @@ adds these terms.
 | Canonical text | The Starlark source text that praytel writes for a selection or a check. |
 | Near miss | A record that matches the identity fields of a selection, but not all of its other fields. |
 | Lens | A Starlark function that gets a selection and gives a larger selection, for example `path(m)`. It tells which spans around a match `where` shows. |
+| Pane program | The Starlark text that makes the output of one TUI pane. The value of its last expression is the output. |
 
 ## Rules
 
@@ -80,7 +81,8 @@ they need fewer quotes. One language also gives these results:
 | `internal/plan/starlark` | Builders, and strings as queries | Builders only. Adds `Format` and `ParseSelection` |
 | `internal/filter` | Compiles globs to query trees | No change. It makes the trees directly |
 | `internal/stage/where.go` | Path view only | Shows the selected spans only. A lens is a Starlark function that makes a selection |
-| TUI `/` search | Query text | Starlark expression. The `:` prompt is added |
+| TUI `/` search | Query text | Starlark selection. The `:` prompt is added: it edits the pane program |
+| TUI panes | Made from the plan one time | Each pane has a pane program. Adds `FormatOutput` in `internal/plan/starlark` |
 | `internal/check` | Pass, fail, incomplete | Adds near misses |
 
 The query text is on unmerged branches only. Thus no user has scripts in the
@@ -171,10 +173,15 @@ Starlark does not let a type change `and`, `or` or `not`. A selection is
 always true. Thus `a and b` gives `b`, and Starlark shows no error. Use `&`,
 `|` and `~`.
 
-Praytel refuses `and`, `or` and `not` in a TUI prompt line and in an `-e`
-snippet that is one expression. Praytel parses these lines itself, so it can
-find the operators before evaluation. In a `.star` file, these operators
-have other correct uses. Thus a file gets no error.
+Praytel does not refuse the words `and`, `or` and `not`. They are correct on
+booleans, for example `if verbose and not quiet:`. Praytel refuses a
+selection, a matcher, a check or an output that Starlark uses as a boolean.
+`if s:` is such a use too. The value records the use, and praytel stops with
+an error. The message names the value and `&`, `|` and `~`.
+
+There is one check. It is the same in a file, in an `-e` snippet, in a pane
+program and in the `/` search. `:w` writes a program only if the program
+runs with no error. Thus `:w` needs no check of its own.
 
 ## Near misses
 
@@ -290,37 +297,96 @@ benchmark compares them. Praytel can evaluate `path(m)` with the code of
 If the input span occurs two times in a run, the golden shows two parts. The
 order of the parts is the sibling order. Current goldens use the same rule.
 
-## Scenario 3: the TUI as a REPL
+## Scenario 3: the TUI prompt edits the pane
 
-The key `:` opens a prompt. Praytel evaluates each line as Starlark against
-the projection of the run. The type of the result tells praytel what to do.
+Each pane of the TUI has a pane program. The pane program is the Starlark
+text that makes the output of that pane. The default panes have the
+programs `tree()` and `graph()`.
 
-| Input | Type | Effect |
+The key `:` opens the program of the current pane in an editor. When you
+run the program, praytel evaluates it against the projection of the run and
+the pane shows the new result. The prompt changes the current pane only.
+
+```python
+slow = longer_than("200ms")
+charge = span(name = "Gateway.Charge")
+
+table(charge & slow, columns = ["service", "attrs.card.type", "duration"])
+```
+
+Praytel puts the value of the last expression in `output(...)`. The pane
+gives the trigger and the sink. A file does not change: a file calls
+`output(...)`, and praytel compiles it as before.
+
+The value of a pane program tells praytel what the pane shows.
+
+| Pane program | Value | The pane shows |
 |---|---|---|
-| `span(service = "payments", status = "error")` | Selection | `where(path(...))` on the current pane. The footer shows the count. |
-| `span(name = "Orders.Place") >> span(name = "Gateway.Bank.Authorize") & longer_than("200ms")` | Selection | The same, for a structural selection. |
-| `never(span(service = "payments") >> span(service = "inventory"))` | Check | Praytel evaluates it now, for each trace. It shows pass, fail or incomplete and the items that failed. |
-| `table(span(name = "Gateway.Charge"), columns = ["service", "attrs.card.type", "duration"])` | Output | A new pane. |
-| `slow = longer_than("200ms")` | Assignment | The name is available for the session. |
+| `where(path(span(status = "error"))) \| tree()` | Stages and a view | The view. |
+| `table(span(name = "Gateway.Charge"), columns = ["service", "duration"])` | A view | The view. |
+| `never(span(service = "payments") >> span(service = "inventory"))` | One or more checks | Each check: pass, fail or incomplete, and the items that failed. |
+| `span(service = "payments")` | A selection | An error. The message names `/` and `where(...) \| tree()`. |
+| `output(tree() \| final \| stdout)` | A call of `output` | An error. A pane shows one output. |
+| `42` | Other values | An error. The message tells which values a pane can show. |
+
+The rules of a pane program:
+
+- A pane program makes one view, or one or more checks. It cannot make
+  both.
+- A second assignment to a name is an error, as in a file. In a function,
+  a second assignment is permitted.
+- Each pane has its own names. A name from one pane is not available in a
+  different pane. To use the same names in two panes, `load()` them from a
+  file.
+- Starlark does not see spans in a pane program (rule 2). The step cap
+  applies.
+- A pane of checks evaluates a check again only when a trace settles or
+  gets a new revision. It does not evaluate on each tick (refer to the
+  Phase 8 log).
+
+The editor:
+
+- The editor starts as one line. With one line, Enter runs the program.
+- Enter runs the program when the text is a complete program. If a bracket
+  is open, Enter adds a line. `alt+enter` and `ctrl+j` always add a line.
+- When the program has more than one line, the editor shows all the lines.
+- Esc closes the editor and the pane keeps its program.
+- An error shows in the footer, with its line and column. The pane keeps
+  the last program that had no error.
+- The editor completes builder names, matcher names, the names in the
+  program and the attribute keys in the projection.
+
+Because a pane is the result of its program, these questions have simple
+answers:
+
+| Question | Answer |
+|---|---|
+| How do I undo a line? | Change the program back. Lines do not add up. |
+| What occurs if I run a program two times? | The pane shows the same result. There is no second pane. |
+| How do I see the names that I made? | They are in the program of the pane. |
+| How do I get a new pane? | A key opens a new pane with a copy of the current program. A key closes a pane. |
+
+A pane from a plan also has a program. Praytel writes the stages and the
+view of the output as Starlark text, in the same manner as canonical text.
+Thus a pane from `-e FILE.star` shows the text of its selections, not the
+names in the file.
 
 Other functions:
 
-- `:w FILE.star` writes the assignments and checks of the session as a file.
-  The writer refuses IDs, timestamps and values on the volatile list.
-- The prompt completes builder names, matcher names and the attribute keys
-  in the projection.
-- An error shows in the footer, with its column, as for the `/` search now.
-- The `/` search also accepts Starlark. Fuzzy search does not change.
-- The prompt and the `/` search put a selection in `path(...)`, so that a
-  match shows with its ancestors. The first version does this with no
-  indication. A later version shows the lens and lets you change it.
-- A check that you pin as a pane runs again only when a trace settles or
-  gets a new revision. It does not run on each tick (refer to the Phase 8
-  log).
+- The `/` search is the filter. It accepts a Starlark selection and puts it
+  in `path(...)`, so that a match shows with its ancestors and its
+  descendants. The filter applies on top of the pane program and does not
+  change it. The names of the pane program are available in `/`. Fuzzy
+  search does not change.
+- `:w FILE.star` writes the program of the current pane as a file. It
+  writes a view in `output(...)` with a trigger and a `pane(...)` sink. It
+  writes checks as they are. It writes a program only if the program runs
+  with no error. The writer refuses IDs, timestamps and values on the
+  volatile list.
 
 ## Limitations
 
-- **The REPL is not a data REPL.** Starlark does not see spans. Thus
+- **The prompt is not a data REPL.** Starlark does not see spans. Thus
   `for s in spans: print(s.duration)` is not possible. Use `table(...)` and
   counts to see values.
 - **No arbitrary predicates.** A comparison of two fields of two spans
@@ -329,8 +395,9 @@ Other functions:
   [Pipeline](PIPELINE.md) still applies. There is no check that is a
   Starlark function now. We add one only when a real check cannot use the
   builders.
-- **`and`, `or` and `not`.** Starlark gives no error for a selection. The
-  prompt and `-e` refuse them. A file does not.
+- **`and`, `or` and `not`.** Starlark gives no error for a selection.
+  Praytel finds the error when the program runs, not when it parses the
+  text.
 - **The TUI search is longer.** `span(status = "error")` has more characters
   than `{ span:status = error }`. Completion decreases this cost.
 - **No TraceQL text.** A user cannot paste a Tempo query. There is no
@@ -350,7 +417,7 @@ in a log, as in [Pipeline log](PIPELINE-LOG.md).
 | S2 | Builder parity: the matchers, `resource`, `count`. Strings are no longer queries. Remove `lex.go`, `parse.go`, `format.go` | Each query of the Phase 7 and Phase 9 tests has a builder form with the same result. Filter benchmarks do not change. |
 | S3 | Structure and lens: `<<`, `before`, `within`, `between`, `path`, `where` shows the selection only, connection to the nearest kept ancestor | A golden of part of a `shop` run. A new span between two kept spans does not change it. `where(path(m))` equals the Phase 7 path view, and a benchmark shows no slowdown. |
 | S4 | Near misses | Golden tests of failure output. Each failure about a span has a near miss or "no candidate". |
-| S5 | REPL: `:` prompt, typed results, `:w`, completion, refusal of `and`, `or`, `not` | TUI tests for each result type. |
+| S5 | Pane programs: `FormatOutput`, the `:` editor, pane values, new and closed panes, `:w`, completion | Random outputs round-trip through `FormatOutput`. TUI tests for each pane value. A program that runs two times gives the same pane. |
 
 S5 needs S1 only.
 
@@ -374,6 +441,34 @@ S5 needs S1 only.
   a Starlark function from a selection to a selection. `where` has no
   `context` setting. The Phase 7 behaviour is `where(path(s))`.
 
+- **D6. The prompt edits a pane program.** The `:` prompt is not a REPL
+  with a session. Each pane has a Starlark program, and `:` edits the
+  program of the current pane. Praytel puts the value of the last
+  expression in `output(...)`. Files do not change. A REPL with a session
+  cannot undo a line, makes a second pane when a line runs two times, and
+  hides its names.
+- **D7. `/` is the filter and `:` makes the pane.** A pane program whose
+  value is a selection is an error. An `output(...)` call in a pane program
+  is an error. Other values that a pane cannot show are errors.
+- **D8. Scripts use the Starlark rule for assignment.** A second assignment
+  to a global name is an error. A second assignment to a local name, in a
+  function, is permitted. This is the same in a file, in an `-e` snippet
+  and in a pane program. A loop variable at the top level is a global name.
+  Thus two loops at the top level cannot use the same variable name.
+- **D9. `:w` writes the current pane only.** A file of all panes is not in
+  the first version.
+- **D10. The editor uses `bubbles` v1.** The v1 line of `bubbles` and
+  Bubble Tea had releases on 2026-11-30. If v1 gets no more corrections,
+  praytel moves to v2.
+
+- **D11. No refusal of the words `and`, `or` and `not`.** Praytel refuses a
+  selection, a matcher, a check or an output that Starlark uses as a
+  boolean. There is one check for files, `-e`, pane programs, `/` and `:w`.
+
+- **D12. Documents and code change together.** [Pipeline](PIPELINE.md)
+  describes the query text as a front-end. It changes when phase S2
+  removes the query text, not before.
+
 Two decisions about the pipeline came from the review of this design. They
 are in [Pipeline](PIPELINE.md) and in the
 [Pipeline log](PIPELINE-LOG.md#review-decisions):
@@ -386,5 +481,3 @@ are in [Pipeline](PIPELINE.md) and in the
 
 - **Q1.** Does this document become "Decided" now, before cases and
   properties have a decision?
-- **Q2.** [Pipeline](PIPELINE.md) describes the query text as a front-end.
-  Do we change it now, or when phase S2 removes the query text?

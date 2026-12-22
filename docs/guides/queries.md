@@ -185,22 +185,44 @@ FAIL exactly(1, span(name = "Gateway.Charge", status = "error")): 0 matched
 
 That tells a missing span apart from a present span with the wrong value.
 
-## The TUI as a REPL
+## Edit a pane with the prompt
 
-The `:` prompt evaluates each line as Starlark against the current run. What
-praytel does with the result follows from its type:
+Every pane of the TUI is the result of a small Starlark program. The default
+panes are `tree()` and `graph()`. Press `:` to edit the program of the pane
+you are looking at; when you run it, that pane shows the new result.
 
-| You type | Type | Effect |
-|---|---|---|
-| `span(service = "payments", status = "error")` | Selection | A `where` lens on the pane; the footer shows the count. |
-| `never(span(service = "payments") >> span(service = "inventory"))` | Check | Evaluated now, per trace: pass, fail or incomplete, with the items that failed. |
-| `table(span(name = "Gateway.Charge"), columns = ["service", "attrs.card.type", "duration"])` | Output | A new pane. |
-| `slow = longer_than("200ms")` | Assignment | The name is available for the rest of the session. |
+```python
+slow = longer_than("200ms")
+charge = span(name = "Gateway.Charge")
 
-`:w findings.star` writes the session's assignments and checks to a file,
-refusing volatile values (ids, timestamps). The `/` search also accepts a
-Starlark selection; fuzzy search is unchanged. The prompt completes builder
-names, matcher names and the attribute keys in the run.
+table(charge & slow, columns = ["service", "attrs.card.type", "duration"])
+```
+
+The value of the last expression is what the pane shows:
+
+| The program ends with | The pane shows |
+|---|---|
+| A view, with or without stages: `where(path(span(status = "error"))) \| tree()` | That view. |
+| One or more checks: `never(span(service = "payments") >> span(service = "inventory"))` | Each check: pass, fail or incomplete, with the items that failed. |
+| A selection on its own: `span(service = "payments")` | An error. Use `/` to filter, or put the selection in `where(...) \| tree()`. |
+
+The editor starts as one line, and Enter runs it. Enter adds a line instead
+while a bracket is open; `alt+enter` and `ctrl+j` always add one. With more
+than one line you see the whole program. Esc leaves the pane as it was.
+
+Because the pane is the result of its program, nothing piles up: to undo a
+line, change the program back, and running a program twice gives the same
+pane. The names you assign are in the program in front of you. They belong
+to that pane, and a name can be assigned once. A key opens a new pane with a
+copy of the current program, and a key closes a pane.
+
+The `/` search is the quick filter. It accepts a Starlark selection, can use
+the names of the pane's program, and does not change the program; fuzzy
+search is unchanged.
+
+`:w findings.star` writes the program of the current pane to a file,
+refusing volatile values (ids, timestamps). The editor completes builder
+names, matcher names, the program's names and the attribute keys in the run.
 
 ## Keep a golden of part of a run
 
