@@ -364,7 +364,7 @@ answers:
 | How do I undo a line? | Change the program back. Lines do not add up. |
 | What occurs if I run a program two times? | The pane shows the same result. There is no second pane. |
 | How do I see the names that I made? | They are in the program of the pane. |
-| How do I get a new pane? | A key opens a new pane with a copy of the current program. A key closes a pane. |
+| How do I get a new pane? | `ctrl+w n` opens a new pane with a copy of the current program. `ctrl+w c` closes the current pane. |
 
 A pane from a plan also has a program. Praytel writes the stages and the
 view of the output as Starlark text, in the same manner as canonical text.
@@ -460,6 +460,11 @@ S5 needs S1 only.
 - **D10. The editor uses `bubbles` v1.** The v1 line of `bubbles` and
   Bubble Tea had releases on 2026-11-30. If v1 gets no more corrections,
   praytel moves to v2.
+
+- **D14. The pane keys are as in Vim.** `ctrl+w` starts a pane command:
+  `ctrl+w n` opens a pane, `ctrl+w c` closes it, `ctrl+w w` goes to the
+  next pane and `ctrl+w p` goes to the pane before. A plain letter cannot
+  be a key, because the TUI puts each typed letter in the search.
 
 - **D11. No refusal of the words `and`, `or` and `not`.** Praytel refuses a
   selection, a matcher, a check or an output that Starlark uses as a

@@ -214,8 +214,8 @@ than one line you see the whole program. Esc leaves the pane as it was.
 Because the pane is the result of its program, nothing piles up: to undo a
 line, change the program back, and running a program twice gives the same
 pane. The names you assign are in the program in front of you. They belong
-to that pane, and a name can be assigned once. A key opens a new pane with a
-copy of the current program, and a key closes a pane.
+to that pane, and a name can be assigned once. `ctrl+w n` opens a new pane with
+a copy of the current program, and `ctrl+w c` closes the pane you are in.
 
 The `/` search is the quick filter. It accepts a Starlark selection, can use
 the names of the pane's program, and does not change the program; fuzzy
