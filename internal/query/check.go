@@ -11,7 +11,8 @@ import (
 type fieldType uint8
 
 const (
-	ftString fieldType = iota
+	ftAny fieldType = iota // an attribute
+	ftString
 	ftInt
 	ftEnum
 	ftDuration
@@ -22,19 +23,18 @@ type intrinsic struct {
 	enums []string
 }
 
+// intrinsics are the fields that a query can compare. A table can also show
+// a span's id and parent_id, and the duration of the trace (see spanField).
 var intrinsics = map[string]map[string]intrinsic{
 	"span": {
 		"name":      {typ: ftString},
 		"component": {typ: ftString},
-		"id":        {typ: ftString},
-		"parent_id": {typ: ftString},
 		"status":    {typ: ftEnum, enums: []string{"unset", "ok", "error"}},
 		"kind":      {typ: ftEnum, enums: []string{"unspecified", "internal", "server", "client", "producer", "consumer"}},
 		"duration":  {typ: ftDuration},
 	},
 	"trace": {
-		"id":       {typ: ftString},
-		"duration": {typ: ftDuration},
+		"id": {typ: ftString},
 	},
 	"log": {
 		"body":          {typ: ftString},
@@ -45,7 +45,7 @@ var intrinsics = map[string]map[string]intrinsic{
 }
 
 // Check validates every field and value of e and compiles its regular
-// expressions. Parse calls it; call it on a tree made some other way.
+// expressions. Call it on each new tree before evaluating it.
 func Check(e Expr) error {
 	switch e := e.(type) {
 	case Select:
@@ -53,30 +53,18 @@ func Check(e Expr) error {
 			return nil
 		}
 		return checkPred(e.Pred, e.Kind)
-	case Both:
-		return errors.Join(Check(e.L), Check(e.R))
-	case Either:
-		return errors.Join(Check(e.L), Check(e.R))
-	case Inter:
-		return errors.Join(Check(e.L), Check(e.R))
-	case Not:
-		return Check(e.X)
-	case Child:
-		return errors.Join(Check(e.Parent), Check(e.Kid))
-	case Desc:
-		return errors.Join(Check(e.Anc), Check(e.Kid))
-	case After:
-		return errors.Join(Check(e.Prev), Check(e.Next))
 	case Count:
-		switch e.Op {
-		case Re, NRe, Contains:
-			return fmt.Errorf("count() compares with =, !=, <, <=, > or >=, not %s", e.Op)
+		if e.Op != Ge && e.Op != Le && e.Op != Eq {
+			return fmt.Errorf("a count is at least, at most or exactly a number, not %s", e.Op)
 		}
-		return Check(e.X)
 	case nil:
 		return errors.New("empty query")
 	}
-	return fmt.Errorf("unknown query node %T", e)
+	var errs []error
+	for _, p := range Parts(e) {
+		errs = append(errs, Check(p))
+	}
+	return errors.Join(errs...)
 }
 
 func checkPred(p Pred, k Kind) error {
@@ -104,17 +92,17 @@ func fieldInfo(f Field, k Kind) (*intrinsic, error) {
 		KindLog:  {"log", "trace"},
 	}[k]
 	if !slices.Contains(allowed, f.Scope) {
-		return nil, fmt.Errorf("a %s has no %s field %s", k, f.Scope, FormatField(f))
+		return nil, fmt.Errorf("a %s has no field %s", k, f)
 	}
 	if !f.Intrinsic {
 		if f.Name == "" {
-			return nil, fmt.Errorf("empty attribute name in %s", FormatField(f))
+			return nil, errors.New("empty attribute name")
 		}
 		return nil, nil
 	}
 	in, ok := intrinsics[f.Scope][f.Name]
 	if !ok {
-		return nil, fmt.Errorf("unknown field %s", FormatField(f))
+		return nil, fmt.Errorf("a %s cannot be selected by %s", k, f)
 	}
 	return &in, nil
 }
@@ -124,68 +112,66 @@ func checkCmp(c *Cmp, k Kind) error {
 	if err != nil {
 		return err
 	}
-	field := FormatField(c.Field)
+	typ := ftAny
+	if in != nil {
+		typ = in.typ
+	}
 	if c.Value.Kind == Arith {
-		switch c.Op {
-		case Re, NRe, Contains:
-			return fmt.Errorf("%s %s needs a string, not arithmetic", field, c.Op)
+		if c.Op == Re || c.Op == Contains {
+			return fmt.Errorf("%s needs text, not arithmetic", c.Op)
 		}
 		return checkExpression(c.Value.E)
 	}
-	if in != nil && in.typ == ftDuration && c.Value.Kind != Duration {
-		return fmt.Errorf("%s is a duration such as 200ms, not %s", field, FormatValue(c.Value))
-	}
-	if c.Value.Kind == Duration && (in == nil || in.typ != ftDuration) {
-		return fmt.Errorf("%s: a duration compares only with span:duration or trace:duration", field)
-	}
-	if c.Value.Kind == Ident && (in == nil || in.typ != ftEnum) {
-		return fmt.Errorf("%s: bare word %s is not a value here; quote it", field, c.Value.S)
-	}
-	if in != nil && in.typ == ftEnum {
-		if c.Op != Eq && c.Op != Ne {
-			return fmt.Errorf("%s compares only with = and !=", field)
+	switch {
+	case typ == ftDuration && c.Value.Kind != Duration:
+		return fmt.Errorf("want a duration such as \"200ms\", not %s", c.Value)
+	case typ != ftDuration && c.Value.Kind == Duration:
+		return errors.New("a duration compares only with the duration of a span")
+	case typ != ftEnum && c.Value.Kind == Ident:
+		return fmt.Errorf("%s is not a value of this field", c.Value)
+	case typ == ftEnum:
+		if c.Op != Eq {
+			return fmt.Errorf("%s does not work here: use one of %v, or ~eq(...)", c.Op, in.enums)
 		}
-		v := c.Value.S
-		if c.Value.Kind != Ident && c.Value.Kind != String || !slices.Contains(in.enums, v) {
-			return fmt.Errorf("%s is one of %v, not %s", field, in.enums, FormatValue(c.Value))
+		if c.Value.Kind != Ident && c.Value.Kind != String || !slices.Contains(in.enums, c.Value.S) {
+			return fmt.Errorf("want one of %v, not %s", in.enums, c.Value)
 		}
-		c.Value = Value{Kind: Ident, S: v}
+		c.Value = Value{Kind: Ident, S: c.Value.S}
 		return nil
 	}
 	switch c.Op {
-	case Re, NRe:
+	case Re:
 		if c.Value.Kind != String {
-			return fmt.Errorf("%s %s needs a string pattern", field, c.Op)
+			return errors.New("match needs a pattern")
 		}
 		re, err := regexp.Compile(`^(?:` + c.Value.S + `)$`)
 		if err != nil {
-			return fmt.Errorf("%s %s: %w", field, c.Op, err)
+			return err
 		}
 		c.re = re
 	case Contains:
 		if c.Value.Kind != String {
-			return fmt.Errorf("%s *= needs a string", field)
+			return errors.New("contains needs text")
 		}
 	case Gt, Ge, Lt, Le:
 		if c.Value.Kind == Bool {
-			return fmt.Errorf("%s %s cannot order a bool", field, c.Op)
+			return fmt.Errorf("%s cannot order a bool", c.Op)
 		}
 	}
-	if in != nil && in.typ == ftInt && c.Value.Kind != Int && c.Value.Kind != Float {
-		return fmt.Errorf("%s is a number, not %s", field, FormatValue(c.Value))
+	if typ == ftInt && c.Value.Kind != Int && c.Value.Kind != Float {
+		return fmt.Errorf("want a number, not %s", c.Value)
 	}
 	return nil
 }
 
 // RecordLocal reports whether one record decides the query on its own: a
-// selector, or &, || and ! of selectors of the same kind. Such a query can
+// selector, or &, | and ~ of selectors of the same kind. Such a query can
 // filter events as they arrive. Any other query needs the trace: its
-// structure (> and >>), more than one record (&&), or the trace's duration,
-// which no single record knows.
+// structure, or more than one record.
 func RecordLocal(e Expr) (Kind, bool) {
 	switch e := e.(type) {
 	case Select:
-		return e.Kind, !needsTrace(e.Pred)
+		return e.Kind, true
 	case Inter:
 		return sameKind(e.L, e.R)
 	case Either:
@@ -196,20 +182,36 @@ func RecordLocal(e Expr) (Kind, bool) {
 	return 0, false
 }
 
-// needsTrace reports whether p reads trace:duration.
-func needsTrace(p Pred) bool {
-	duration := func(f Field) bool { return f.Scope == "trace" && f.Intrinsic && f.Name == "duration" }
-	switch p := p.(type) {
-	case *Cmp:
-		return duration(p.Field)
-	case Exists:
-		return duration(p.Field)
-	case PNot:
-		return needsTrace(p.P)
-	case PAnd:
-		return needsTrace(p.L) || needsTrace(p.R)
-	case POr:
-		return needsTrace(p.L) || needsTrace(p.R)
+// SelectsLogs reports whether e can select logs. A structural query keeps
+// the logs of the side it selects from, and ~ gives spans only.
+func SelectsLogs(e Expr) bool {
+	switch e := e.(type) {
+	case Select:
+		return e.Kind == KindLog
+	case Both:
+		return SelectsLogs(e.L) || SelectsLogs(e.R)
+	case Either:
+		return SelectsLogs(e.L) || SelectsLogs(e.R)
+	case Inter:
+		return SelectsLogs(e.L) && SelectsLogs(e.R)
+	case Child:
+		return SelectsLogs(e.Kid)
+	case Desc:
+		return SelectsLogs(e.Kid)
+	case After:
+		return SelectsLogs(e.Next)
+	case Above:
+		return SelectsLogs(e.X)
+	case Before:
+		return SelectsLogs(e.X)
+	case Within:
+		return SelectsLogs(e.X)
+	case Path:
+		return SelectsLogs(e.X)
+	case Between:
+		return SelectsLogs(e.From) && SelectsLogs(e.To)
+	case Count:
+		return SelectsLogs(e.X)
 	}
 	return false
 }
@@ -234,15 +236,15 @@ func checkExpression(e *Expression) error {
 }
 
 // CheckVars reports the variables of e that nothing binds. A variable is
-// bound by field = $x in a span selection that stands alone on the left of
-// >, >> or ~>, for the selection on the right. Anywhere else a comparison
-// with an unbound $x would hold for any value, so a misspelt variable, or
-// one meant to be bound by a left side that is more than one selection,
-// would quietly select everything.
+// bound by a field that equals it in a span selection that stands alone on
+// the upper or earlier side of a relation, for the selection on the other
+// side. Anywhere else a comparison with an unbound variable would hold for
+// any value, so a misspelt variable, or one meant to be bound by a side that
+// is more than one selection, would quietly select everything.
 func CheckVars(e Expr) error { return unboundErr(unbound(e, nil)) }
 
 // CheckVarsBelow is CheckVars for e as it is evaluated with the variables
-// that anchor binds (see BindSpan): anchor on the left of >>, e on the right.
+// that anchor binds (see BindSpan): anchor above, e below.
 func CheckVarsBelow(anchor, e Expr) error { return unboundErr(unboundRel(anchor, e, nil)) }
 
 func unboundErr(vars []string) error {
@@ -251,7 +253,7 @@ func unboundErr(vars []string) error {
 	for _, v := range vars {
 		if !seen[v] {
 			seen[v] = true
-			errs = append(errs, fmt.Errorf("nothing binds $%s: a variable is bound by field = $%s in a single span selection on the left of >, >> or ~> (or in the first argument of every), and used on the right", v, v))
+			errs = append(errs, fmt.Errorf(`nothing binds var("%s"): a field must equal it in one span(...) that stands alone as the upper or earlier side of a relation, or as the first argument of every`, v))
 		}
 	}
 	return errors.Join(errs...)
@@ -268,24 +270,22 @@ func unbound(e Expr, bound map[string]bool) []string {
 			}
 		}
 		return out
-	case Both:
-		return append(unbound(e.L, bound), unbound(e.R, bound)...)
-	case Either:
-		return append(unbound(e.L, bound), unbound(e.R, bound)...)
-	case Inter:
-		return append(unbound(e.L, bound), unbound(e.R, bound)...)
-	case Not:
-		return unbound(e.X, bound)
-	case Count:
-		return unbound(e.X, bound)
 	case Child:
 		return unboundRel(e.Parent, e.Kid, bound)
 	case Desc:
 		return unboundRel(e.Anc, e.Kid, bound)
 	case After:
 		return unboundRel(e.Prev, e.Next, bound)
+	case Above:
+		return unboundRel(e.X, e.Below, bound)
+	case Before:
+		return unboundRel(e.X, e.Later, bound)
 	}
-	return nil
+	var out []string
+	for _, p := range Parts(e) {
+		out = append(out, unbound(p, bound)...)
+	}
+	return out
 }
 
 // unboundRel is unbound for anchor and kid on the two sides of a relation.
@@ -342,45 +342,18 @@ func Vars(e Expr) []string {
 	}
 	var walk func(Expr)
 	walk = func(e Expr) {
-		switch e := e.(type) {
-		case Select:
-			if e.Pred != nil {
-				pred(e.Pred)
-			}
-		case Both:
-			walk(e.L)
-			walk(e.R)
-		case Either:
-			walk(e.L)
-			walk(e.R)
-		case Inter:
-			walk(e.L)
-			walk(e.R)
-		case Not:
-			walk(e.X)
-		case Child:
-			walk(e.Parent)
-			walk(e.Kid)
-		case Desc:
-			walk(e.Anc)
-			walk(e.Kid)
-		case After:
-			walk(e.Prev)
-			walk(e.Next)
-		case Count:
-			walk(e.X)
+		if sel, ok := e.(Select); ok && sel.Pred != nil {
+			pred(sel.Pred)
+		}
+		for _, p := range Parts(e) {
+			walk(p)
 		}
 	}
 	walk(e)
 	return out
 }
 
-// CheckColumn checks a table column: a field of a span (see Field).
-func CheckColumn(c string) error {
-	f, err := ParseField(c, KindSpan)
-	if err != nil {
-		return err
-	}
-	_, err = fieldInfo(f, KindSpan)
-	return err
+// IsDuration reports whether f holds a duration.
+func IsDuration(f Field) bool {
+	return f.Intrinsic && intrinsics[f.Scope][f.Name].typ == ftDuration
 }

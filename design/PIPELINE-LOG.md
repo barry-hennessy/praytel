@@ -429,6 +429,425 @@ To know:
 - Arithmetic on two integers stays an integer, except `/`; anything else
   is float64.
 
+## Starlark-only queries (milestone 2)
+
+These sections record the tickets under #62. The design is in
+[STARLARK-QUERIES.md](STARLARK-QUERIES.md). Each ticket has one commit on top of
+Phase 9.
+
+### #63: A reference evaluator
+
+Checks:
+- `proptest.Reference` is a second evaluator. It decides one record at a time
+  from the text of the design, with no index and no sets. The properties
+  compare it with `query.Eval` on generated runs and queries, awkward runs
+  included. 20 000 cases pass.
+- New set laws (De Morgan, distribution, idempotence), independence from the
+  order of arrival, and a slow model of the path view: 20 000 cases pass.
+- Seventeen deliberate mistakes in `eval.go` and `path.go`, one at a time:
+  the properties found each one.
+
+Departures:
+- The ticket asks for `math/rand` generators with a seed. The stack already has
+  `internal/proptest`, which uses `pgregory.net/rapid`: it gives a seed and also
+  makes a failing case small. The new code uses it. There is no new dependency.
+- The reference is in `internal/proptest`, not in a package below
+  `internal/query`, because the generators are there.
+
+To know:
+- The comparison found no mistake in the evaluator of Phase 9.
+
+### #64: `-e` is given one time
+
+Checks:
+- A second `-e` or `--execute` prints the message of the ticket and is a usage
+  error. One `-e` with a list declares each output. Each mode flag gives the
+  same plan as its one `-e` form.
+- No plan golden changed.
+
+Departures:
+- An empty `-e` is a usage error too. Before, it failed later with "declared no
+  outputs".
+
+### #78: No global reassignment
+
+Checks:
+- Seven programs, each as `-e`, as a file and as a loaded module: a second
+  assignment, `+=`, two loops with one variable and an assignment in a loop are
+  errors with the two positions. Local names change freely.
+
+### #65: A builder form for each tree
+
+Checks:
+- For a random tree, a test writes the builder calls in any order, runs them
+  and gets the same tree (5 000 cases). The writer is in the test. It does not
+  use the code that it checks.
+- Each query of the Phase 7 and Phase 9 tests has a builder form with the same
+  result.
+- `~m` holds on a record if and only if `m` does not, also when the record does
+  not have the field; `~~m` makes the tree of `m` (5 000 cases).
+- `always(a, s)` has the verdict of `never(a & ~s)` when `a` matches, and is
+  "never exercised" when it does not (3 000 cases, with incomplete runs).
+
+Departures:
+- The builders are in a new package, `internal/selection`, from this ticket on.
+  #66 asks for a package that the plan can import.
+- The trees have one normal form. A selector has one condition for each field.
+  The conditions are in a fixed order, whatever the order of the arguments. An
+  `and`, `or` or `not` across two fields of one record has no tree of its own:
+  use `&`, `|` and `~` on selections. The generator of the property tests
+  makes this form. As a result the order of the attributes in
+  `testdata/checks.json` changed here.
+- Three additions that the ticket does not list: `both(a, b)` for the node
+  that the text wrote as `a && b`; `m & n` and `m | n` for two matchers on one
+  field; and `var("x") + "200ms"`. Without them some trees have no builder form.
+- `log(...)` accepts `severity_text`.
+- `span:id`, `span:parent_id` and `trace:duration` have no keyword. #67 makes
+  them columns only. A structural selection does their work.
+- `always` refuses `a` and `s` that both select logs. `~s` gives spans, so
+  `a & ~s` would accept a wrong log on a span that also has a correct log.
+- A selection has a maximum of 10 000 parts. A loop that doubles a selection
+  makes a very large tree in few steps, and the step cap does not stop it.
+
+### #66: Canonical text
+
+Checks:
+- `Parse(Format(tree))` gives the tree back, and the text is stable, for random
+  trees and for strings, floats, integers and durations at their edges (5 000
+  cases each). The tree from the text and the tree from the query text select
+  the same on random runs.
+- `FuzzParse` of `internal/selection`: 815 000 inputs in 40 s, no failure.
+- `load`, `output`, a check, a statement and an assignment are errors. Each
+  error starts with the line and the column.
+
+Departures:
+- The two functions are `selection.Format` and `selection.Parse`, in
+  `internal/selection`. This is the package that the ticket asks for: the plan,
+  the checks, the stages, the table and the TUI can import it.
+- A glob becomes its regular expression in canonical text: `glob("a*")` is
+  `match("a.*")`. The tree has no glob.
+
+To know:
+- For an error of syntax the column can be that of the end of the wrong word.
+  Starlark reports it so.
+
+### #67: The plan stores canonical text
+
+Checks:
+- Each selection and each check name in a plan, copied into `-e`, makes the
+  same plan: for the plan goldens and for random checks (100 cases on each
+  run).
+- `testdata/checks.json` changed only in its selections and check names. No
+  rendering golden changed (`scripts/golden`, then `git diff`). `make
+  golden-check` needs `dagger`, which the machine did not have.
+- The checks of `demo/checks/shop.star` pass against the `shop` demo.
+- The reference test of the filter passes with no change. For the benchmarks,
+  refer to #68.
+- Each field that `ParseField` accepts has a column name. A name in the old
+  form, such as `span:name` or `input`, gives an error with the new form.
+
+To know:
+- The TUI evaluates the text after `/` one time for each change, not for each
+  frame.
+
+### #68: Remove the query text
+
+Checks:
+- The evaluator agrees with the reference of #63. The reference lost only the
+  cases that the tree cannot make now: `!=`, `!~`, and a comparison of a span
+  ID, a parent ID or the duration of a trace.
+- Coverage of `eval.go` from the tests of `internal/query` is 93.5% (319 of 341
+  statements). Before this ticket it was 90.7% (311 of 343).
+- Benchmarks against `49fbd46`, six runs of each side in turn: the allocations
+  of the filter and TUI benchmarks are the same. The times are in the noise of
+  the machine (2 of 17 differ, by 7% and 10%, with equal allocations, in code
+  that this work does not change). `make bench-diff` needs `dagger`.
+
+Departures:
+- Errors name a field as the builders do (`attrs["k"]`, `service`).
+- `query.Check` permits only at least, at most and exactly for a count, because
+  the builders make no others.
+- `design/IDEAS.md` still shows the old text. It is a list of ideas from before
+  the design, and it tells agents to ignore it.
+
+### #69: Refuse `and`, `or` and `not`
+
+Checks:
+- `and`, `or`, `not`, `if`, `bool()`, `any()` and the `if` of a comprehension
+  on a selection, a matcher, a variable, a check and an output give the error.
+  Snippets, files, modules, functions from a module, and `selection.Parse` are
+  tested.
+- `Parse` rejects each text that makes such a record, so the property of #66
+  (canonical text makes its tree) also shows that canonical text makes none.
+
+Notes:
+- The message has the line and the column. The frame of the running thread
+  gives them. The column is that of the last call or name in the value, for
+  example the `(` of `span(...)`, because that is the last instruction that
+  Starlark did.
+- If the use causes a different error, a script gives the two errors. `Parse`
+  gives only the use.
+- `never`, `some`, `every` and `always` now return a check, not `None`. A check
+  that a module makes with `at_least`, `at_most` or `exactly` joins the plan
+  when the script gives it to `output`. Before, it was lost with no error.
+
+### #70: Structure operators
+
+Checks:
+- The generator makes the new nodes, and the evaluator agrees with the
+  reference (3 000 cases). The reference evaluates `within` and `between` as
+  their long forms, and `a << b` and `a.before(b)` one pair of spans at a time.
+- Properties: `a << b` against `a >> b` for each item of `a`; `before` against
+  `after` for each parent; the two shorthands against their long forms.
+- Incomplete traces: the runs of these properties have parents that never
+  arrived, parent cycles and placeholders, as for `>>`.
+
+Decisions:
+- Canonical text keeps the shorthand. The tree has nodes for `within` and
+  `between`. Thus a plan is short, and praytel evaluates the inner selection
+  one time.
+- In `a << b` and `a.before(b)`, `a` binds a variable and `b` uses it. The rule
+  is the same for each relation: the upper or the earlier side binds.
+- Anchors of a check: the left side of `<<`, the argument of `within`, and the
+  two ends of `between`. The long form of `between(a, b)` has only `a` as an
+  anchor. We add `b`, because a check in a scope with no end also examines
+  nothing.
+
+Departure:
+- The anchor rule now also finds the relations inside `after` and `count`.
+  Before, `never(count(a >> b, at_least = 2))` passed if `a` never matched.
+
+### #71: A lens that adds no spans
+
+Checks:
+- Properties: `where(s)` shows what the reference evaluator selects and no
+  other span; `where(path(m))` shows the path view of the reference; a mark is
+  where spans are hidden, below the nearest ancestor on show, and nowhere else;
+  an extra span between two spans adds no line; the arrival order has no effect.
+- A lens from a module gives the same plan as the lens in place.
+- `demo/checks/charge.golden` is a golden of part of a `shop` run. Three runs
+  gave the same bytes.
+- The rendering goldens do not change (`scripts/golden`, then `git diff`).
+
+Benchmarks (ten runs of each side in turn, against `49fbd46`):
+
+| Benchmark | Before | `path(m)` | `m \| span() << m` |
+|---|---|---|---|
+| TUI tree, 100 traces of 50 spans | 10.5 ms | 10.7 ms (p = 0.80) | 6.2 ms |
+| TUI tree, 400 traces of 50 spans (median of 5) | 60 ms | 55 ms | 29 ms |
+| TUI tree, 10 traces of 50 spans | 0.62 ms | 0.58 ms (p = 0.48) | 0.37 ms |
+| Snapshot of a match, 100 traces | 173 ms | 162 ms (p = 0.06) | not measured |
+
+The lens of a user shows fewer spans than `path(m)`, so it takes less time.
+
+Decisions:
+- Canonical text keeps `path(m)`, for the same reasons as in #70.
+- If the way up from a kept span meets a span that never arrived, or a cycle,
+  the span keeps its parent. The snapshot then reports the missing parent.
+  A span with no kept ancestor is a root and has no mark.
+- Two `where` stages: the second one sees the tree of the first one, with its
+  connections.
+- `where(log(...))`, and `path` or `within` of it, show only the logs that the
+  query selects. A span that stands in for an unknown span stays, to hold them.
+
+Departure:
+- The metamorphic property holds, but for one mark. If the two spans were
+  parent and child, the child gets a `…`. This is necessary: the property of the
+  marks demands it. In a snapshot, a mark is the last thing that sets the order
+  of spans, so a new mark does not move a line.
+
+### #72: Near misses in check failures
+
+Checks:
+- Golden files of 14 checks, as text and as NDJSON
+  (`internal/check/testdata/nearmiss.txt` and `.ndjson`).
+- `TestPropNearMisses` reads the NDJSON report and tests each near miss with
+  the reference evaluator: its identity fields hold, the fields that it shows
+  are the fields that fail, and the selection does not match it. The property
+  also finds candidates in a slow way, so "no candidate" is correct. 6,000
+  cases pass.
+- The order of near misses does not change with the arrival order.
+- Ten runs of a check that passes on 200 traces of 40 spans:
+  49.6 ms before, 43.8 ms after (p = 0.68). 141 more allocations of 3,300, all
+  in the parser of the selection, and none for each trace.
+- 13 of 14 deliberate faults make a test fail. The other one removes an early
+  return that only saves time.
+
+Decisions:
+- A near miss explains a check that has too few spans: `some`, a count that is
+  too low, `every`, `always`, and an anchor that never matched. A check that
+  fails because it found too much (`never`, `at_most`) shows the spans it
+  found, and has no near miss.
+- Log selectors have no identity field. A check of logs only has no near miss
+  and no "no candidate" line.
+- `~eq("x")` and `exists()` on a name do not identify a span: almost all spans
+  match them.
+- `every` looks first below the anchor that failed, and with the values that
+  the anchor gives to variables. `always` looks only at the spans that break
+  the rule.
+- A selector below `~` is not used. The check does not want a match of it.
+- The trace label uses the attribute of the first span whose key ends in `id`
+  (`order.id`), and the start of the trace ID if there is none.
+
+Departure:
+- The header of the report does not change (`praytel: check NAME: FAIL`). The
+  design shows `FAIL NAME: 0 matched` on one line.
+
+Repaired:
+- An anchor inside `has` that uses a variable of the first argument of `every`
+  was judged without the value of the variable. The check then failed with
+  "check never exercised" although the anchor matched. This fault was there
+  before this milestone (`TestAnAnchorSeesTheVariables`).
+
+### #77: The text of an output
+
+Checks:
+- Property: the text from `FormatOutput` of a random valid output compiles to
+  the same stages and the same view.
+- One golden text for each stage and each view, and for each check with and
+  without a name.
+- Each output in the plan goldens, also those of the flags, has a text that
+  makes it again.
+- `FuzzFormatOutput`: 20 seconds, no failure. The text is one line and has no
+  `and`, `or` or `not`.
+
+Decisions:
+- The description in error messages is the same text. It now has the parts in
+  a fixed order: stages, view, trigger, sink, `exit`.
+- The name of a check that has no `name` argument comes from the same function.
+  Thus the name and the program cannot be different.
+- `tui.Pane` holds the program. `internal/pipeline` sets it for the panes of a
+  plan.
+
+### #73: The program of a pane
+
+Checks:
+- A TUI test for each row of the table in the ticket, and for the other
+  errors: no view, a trigger or a sink, a view and checks together, an empty
+  program, a syntax error, an unknown name.
+- Tests for each key, for a program that runs two times, and for a change and
+  a change back.
+- Property: a selection in `/` shows the same spans as `where(path(s))` after
+  the stages of the pane, on random forests. The selections include `path` and
+  `within`.
+- Property: a pane of checks gives at the end the same report as `-e`. The
+  pane opens at a random event, and the ticks are random.
+- Property: a pane program makes the same stages and view as the same text in
+  `output(...)`.
+- `FuzzPaneProgram`: 45 seconds, no failure after the repairs. An error is one
+  line, and a complete program is never taken for one that continues.
+- A test counts how frequently the checks judge: not on a tick with no settled
+  or changed trace.
+
+Decisions:
+- Praytel runs a program outside the update of the TUI. If the user types or
+  presses Esc before the result arrives, praytel ignores the result.
+- `table()` and `snapshot()` can have the trigger `tick`, and thus can be a
+  pane of a plan. Without this, a pane program could not go in a file (#74).
+- Before the end of the run, a check in a pane is `INCOMPLETE` or `FAIL`. It
+  is never `PASS`, because a later trace can break it.
+- A pane of checks that opens late learns which traces were evicted and
+  whether data was shed.
+- `/` does not filter a stream or checks. A stream did not have a filter
+  before, and a filter must not change a verdict.
+- `ctrl+w` in the editor deletes a word. This is the key of the `textarea`.
+
+Departures:
+- The property tests use `internal/proptest`, as all tests in this repository
+  do now. They do not use `math/rand` directly.
+
+Notes:
+- A new stream pane gets the logs that came before it from the projection. A
+  log that got its span late has one line there, not two.
+
+Repaired:
+- The search ignored a typed space, because Bubble Tea gives it as a different
+  key type.
+- A slow frame of one pane could show in a different pane with the same view.
+
+### #74: Write a pane, and complete names
+
+Checks:
+- Property: for a random pane program, the file from the writer compiles to a
+  plan with the same stages and view, or the same checks. The programs have
+  comments, names, functions and different layouts of the last expression.
+- The writer also makes this check itself before each write.
+- A test writes a view, compiles the file and shows it. The screen is the same.
+- Tests for each refusal: a run error, an ID, a timestamp and a volatile key.
+- Tests for each answer when a pane closes, and for each case with no question.
+- Tests for the completion of builders, matchers, names and keys.
+- `FuzzPaneProgram` also writes and completes each text.
+
+Decisions:
+- The key is `ctrl+s`. It opens a line with `w NAME.star`, as in Vim. `w!`
+  replaces a file that the pane did not write, or that changed after that.
+- `ctrl+s` in the editor writes the text in the editor. If the text does not
+  run, the editor opens again with the error.
+- The volatile list is `volatileKeys` in `internal/plan/starlark/write.go`: IDs,
+  processes and the ports of clients, with their names from the OpenTelemetry
+  conventions. A program can use `exists()` and `var()` on such a key.
+- The writer finds IDs and timestamps in the text and in the plan. Thus it also
+  finds a value that the program puts together from parts.
+- A number is a timestamp if it is a Unix time from 2020 to 2035. This range
+  does not have 1073741824 or 2147483648, which are frequent sizes.
+- A change of the program and a change back is no change. A copy of a pane
+  starts with no change.
+- `--tui` and `-e` can be used together now. If the file has no pane, praytel
+  shows the default panes.
+
+Limits:
+- A text of 16 digits, for example a card number, is refused as a span ID.
+- `--tui -e` with a file of checks is an error, because the checks print to the
+  terminal. The file of a pane of checks is for `praytel -e`.
+- Praytel does not ask when you quit with a changed program.
+
+### #75: Guide, reference and recordings
+
+Checks:
+- `TestQueryGuide` runs each block of `docs/guides/queries.md` against the shop
+  demo: a selection selects something, a program runs, and a command gives the
+  output that the guide shows.
+- The commands that open the TUI are in the recording `starlark-queries`.
+- `charge.star` in the guide is the same file as in the recording
+  `golden-between`. The test compares them.
+
+Decisions:
+- The guide came from the branch `design-starlark-queries`. These parts of it
+  were not correct: `:` is the editor of a pane and `/` is the filter; the
+  example joined a matcher to a selection; the shop gives the status `unset` to
+  a payment that did not fail, and not `ok`; the output did not show all the
+  selected spans.
+- A snippet that continues on a second line needs a bracket around it. The guide
+  has it on one line.
+
+Departures:
+- The two recordings were not made with Dagger. The machine could not get the
+  Dagger engine or the VHS image. They were made from the same tapes with VHS
+  v0.10.0 and ttyd 1.7.4. They have no stamp, because a stamp says that
+  `make docs` made the recording.
+- Thus `make docs-check` does not pass. It did not pass before this milestone:
+  the other three recordings have no stamp. `make docs-refresh` on a machine
+  with Dagger records all five and writes the stamps.
+
+## Review decisions
+
+These decisions came from the review of
+[Starlark queries](STARLARK-QUERIES.md), in December 2026.
+
+Decisions:
+- More than one `exit` sink is permitted. The rule stays: a failed child's
+  code wins; if not, praytel exits with the highest code from its sinks and
+  checks. A plan with more than one `exit` sink is not rejected.
+- `-e` is given one time. The code must reject a second `-e` as a usage
+  error.
+
+To know:
+- When the child fails, each `exit` sink of a snapshot output replays the
+  child's captured output to stderr (`exitSink.Close` in
+  `internal/pipeline/sink.go`). Thus two such sinks print it two times. A
+  check output does not replay. This is from a read
+  of the code; no test covers it and it is not fixed.
+
 ## Commits
 
 Phases 1, 2 and 3 are commits on their branches, pushed. From Phase 4 on,

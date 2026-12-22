@@ -1,0 +1,70 @@
+{"check":"exactly(1, span(name = \"Gateway.Charge\", status = \"error\"))","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"exactly(1, span(name = \"Gateway.Charge\", status = \"error\"))","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"exactly(1, span(name = \"Gateway.Charge\", status = \"error\"))","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"exactly(1, span(name = \"Gateway.Charge\", status = \"error\"))","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"exactly(1, span(name = \"Gateway.Charge\", status = \"error\"))","outcome":"fail","notes":["0 matched, want exactly 1"],"near_misses":[{"trace_id":"trace-A-1001","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1001\"}","selector":"span(name = \"Gateway.Charge\", status = \"error\")","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""}]},{"trace_id":"trace-A-1002","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1002\"}","selector":"span(name = \"Gateway.Charge\", status = \"error\")","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""}]},{"trace_id":"trace-A-1003","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Gateway.Charge\", status = \"error\")","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""}]}]}
+{"check":"a slow declined charge","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"a slow declined charge","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"a slow declined charge","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"a slow declined charge","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"a slow declined charge","outcome":"fail","notes":["nothing matched span(name = \"Gateway.Charge\", status = \"error\", duration = longer_than(\"1s\"), attrs = {\"card.type\": match(\"amex|visa\")})"],"near_misses":[{"trace_id":"trace-A-1001","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1001\"}","selector":"span(name = \"Gateway.Charge\", status = \"error\", duration = longer_than(\"1s\"), attrs = {\"card.type\": match(\"amex|visa\")})","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""},{"field":"duration","want":"longer_than(\"1s\")","got":"\"10ms\""}]},{"trace_id":"trace-A-1002","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1002\"}","selector":"span(name = \"Gateway.Charge\", status = \"error\", duration = longer_than(\"1s\"), attrs = {\"card.type\": match(\"amex|visa\")})","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""},{"field":"duration","want":"longer_than(\"1s\")","got":"\"10ms\""}]},{"trace_id":"trace-A-1003","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Gateway.Charge\", status = \"error\", duration = longer_than(\"1s\"), attrs = {\"card.type\": match(\"amex|visa\")})","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""},{"field":"attrs[\"card.type\"]","want":"match(\"amex|visa\")","got":null}]}]}
+{"check":"each order has a quick charge","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"each order has a quick charge","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"each order has a quick charge","trace_id":"trace-A-1003","revision":8,"outcome":"fail","evidence":["trace-A-1003/web"]}
+{"check":"each order has a quick charge","trace_id":"trace-A-1004","revision":5,"outcome":"fail","evidence":["trace-A-1004/web"]}
+{"check":"each order has a quick charge","outcome":"fail","near_misses":[{"trace_id":"trace-A-1003","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Gateway.Charge\", duration = shorter_than(\"1s\"))","fields":[{"field":"duration","want":"shorter_than(\"1s\")","got":"\"2s\""}]}]}
+{"check":"each charge has a card","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"each charge has a card","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"each charge has a card","trace_id":"trace-A-1003","revision":8,"outcome":"fail","evidence":["trace-A-1003/charge"]}
+{"check":"each charge has a card","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"each charge has a card","outcome":"fail","near_misses":[{"trace_id":"trace-A-1003","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Gateway.Charge\", attrs = {\"card.type\": exists()})","fields":[{"field":"attrs[\"card.type\"]","want":"exists()","got":null}]}]}
+{"check":"a variable","trace_id":"trace-A-1001","revision":8,"outcome":"fail","evidence":["trace-A-1001/web"]}
+{"check":"a variable","trace_id":"trace-A-1002","revision":8,"outcome":"fail","evidence":["trace-A-1002/web"]}
+{"check":"a variable","trace_id":"trace-A-1003","revision":8,"outcome":"fail","evidence":["trace-A-1003/web"]}
+{"check":"a variable","trace_id":"trace-A-1004","revision":5,"outcome":"fail","evidence":["trace-A-1004/web"]}
+{"check":"a variable","outcome":"fail","near_misses":[{"trace_id":"trace-A-1001","span_id":"place","span":"checkout/Orders.Place","trace":"web/Orders.Create{order.id=\"A-1001\"}","selector":"span(name = \"Orders.Place\", attrs = {\"items\": exists(), \"order\": var(\"o\")})","fields":[{"field":"attrs[\"order\"]","want":"var(\"o\") = \"A-1001\"","got":null}]},{"trace_id":"trace-A-1002","span_id":"place","span":"checkout/Orders.Place","trace":"web/Orders.Create{order.id=\"A-1002\"}","selector":"span(name = \"Orders.Place\", attrs = {\"items\": exists(), \"order\": var(\"o\")})","fields":[{"field":"attrs[\"order\"]","want":"var(\"o\") = \"A-1002\"","got":null}]},{"trace_id":"trace-A-1003","span_id":"place","span":"checkout/Orders.Place","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Orders.Place\", attrs = {\"items\": exists(), \"order\": var(\"o\")})","fields":[{"field":"attrs[\"order\"]","want":"var(\"o\") = \"A-1003\"","got":null}]}]}
+{"check":"arithmetic","trace_id":"trace-A-1001","revision":8,"outcome":"fail","evidence":["trace-A-1001/place"]}
+{"check":"arithmetic","trace_id":"trace-A-1002","revision":8,"outcome":"fail","evidence":["trace-A-1002/place"]}
+{"check":"arithmetic","trace_id":"trace-A-1003","revision":8,"outcome":"fail","evidence":["trace-A-1003/place"]}
+{"check":"arithmetic","trace_id":"trace-A-1004","revision":5,"outcome":"fail","evidence":["trace-A-1004/place"]}
+{"check":"arithmetic","outcome":"fail","near_misses":[{"trace_id":"trace-A-1001","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1001\"}","selector":"span(name = \"Gateway.Charge\", attrs = {\"units\": var(\"n\") * 2})","fields":[{"field":"attrs[\"units\"]","want":"var(\"n\") * 2 = 2","got":null}]},{"trace_id":"trace-A-1002","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1002\"}","selector":"span(name = \"Gateway.Charge\", attrs = {\"units\": var(\"n\") * 2})","fields":[{"field":"attrs[\"units\"]","want":"var(\"n\") * 2 = 4","got":null}]},{"trace_id":"trace-A-1003","span_id":"charge","span":"payments/Gateway.Charge","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Gateway.Charge\", attrs = {\"units\": var(\"n\") * 2})","fields":[{"field":"attrs[\"units\"]","want":"var(\"n\") * 2 = 6","got":null}]}]}
+{"check":"an anchor that never matched","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"an anchor that never matched","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"an anchor that never matched","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"an anchor that never matched","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"an anchor that never matched","outcome":"fail","notes":["check never exercised: span(name = \"Orders.Place\", status = \"error\") matched nothing"],"near_misses":[{"trace_id":"trace-A-1001","span_id":"place","span":"checkout/Orders.Place","trace":"web/Orders.Create{order.id=\"A-1001\"}","selector":"span(name = \"Orders.Place\", status = \"error\")","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""}]},{"trace_id":"trace-A-1002","span_id":"place","span":"checkout/Orders.Place","trace":"web/Orders.Create{order.id=\"A-1002\"}","selector":"span(name = \"Orders.Place\", status = \"error\")","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""}]},{"trace_id":"trace-A-1003","span_id":"place","span":"checkout/Orders.Place","trace":"web/Orders.Create{order.id=\"A-1003\"}","selector":"span(name = \"Orders.Place\", status = \"error\")","fields":[{"field":"status","want":"\"error\"","got":"\"ok\""}]}]}
+{"check":"no identity","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"no identity","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"no identity","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"no identity","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"no identity","outcome":"fail","notes":["nothing matched span(status = \"error\")"],"near_misses":[]}
+{"check":"any name but one","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"any name but one","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"any name but one","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"any name but one","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"any name but one","outcome":"fail","notes":["nothing matched span(name = ~eq(\"Refund\"), status = \"error\")"],"near_misses":[]}
+{"check":"about another span","trace_id":"trace-A-1001","revision":8,"outcome":"fail","evidence":["trace-A-1001/charge"]}
+{"check":"about another span","trace_id":"trace-A-1002","revision":8,"outcome":"fail","evidence":["trace-A-1002/charge"]}
+{"check":"about another span","trace_id":"trace-A-1003","revision":8,"outcome":"fail","evidence":["trace-A-1003/charge"]}
+{"check":"about another span","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"about another span","outcome":"fail","near_misses":[]}
+{"check":"what the selection matches","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"what the selection matches","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"what the selection matches","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"what the selection matches","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"what the selection matches","outcome":"fail","notes":["3 matched, want at least 5"],"near_misses":[]}
+{"check":"no such name","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"no such name","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"no such name","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"no such name","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"no such name","outcome":"fail","notes":["nothing matched span(name = \"Refund\", status = \"error\")"],"near_misses":[]}
+{"check":"too many, not too few","trace_id":"trace-A-1001","revision":8,"outcome":"fail","evidence":["trace-A-1001/charge"]}
+{"check":"too many, not too few","trace_id":"trace-A-1002","revision":8,"outcome":"fail","evidence":["trace-A-1002/charge"]}
+{"check":"too many, not too few","trace_id":"trace-A-1003","revision":8,"outcome":"fail","evidence":["trace-A-1003/charge"]}
+{"check":"too many, not too few","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"too many, not too few","outcome":"fail"}
+{"check":"a log","trace_id":"trace-A-1001","revision":8,"outcome":"pass"}
+{"check":"a log","trace_id":"trace-A-1002","revision":8,"outcome":"pass"}
+{"check":"a log","trace_id":"trace-A-1003","revision":8,"outcome":"pass"}
+{"check":"a log","trace_id":"trace-A-1004","revision":5,"outcome":"pass"}
+{"check":"a log","outcome":"fail","notes":["nothing matched log(body = contains(\"refund\"))"]}

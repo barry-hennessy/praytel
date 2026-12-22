@@ -11,6 +11,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // This file is the vocabulary the property tests are written in. A test
@@ -177,7 +178,7 @@ func AnyAttrsStage(t *rapid.T) plan.Stage {
 // AnyStage draws a stage: attrs, no_attrs or where with any query.
 func AnyStage(t *rapid.T) plan.Stage {
 	if chance(t, "where", 50) {
-		return plan.Stage{Kind: plan.StageWhere, Query: query.Format(AnyQuery(t))}
+		return plan.Stage{Kind: plan.StageWhere, Query: selection.Format(AnyQuery(t))}
 	}
 	return AnyAttrsStage(t)
 }
@@ -201,22 +202,14 @@ func Contents(r projection.Reader) string {
 	return strings.Join(lines, "\n")
 }
 
-// IsStructural reports whether the query uses the relation between spans:
-// > or >>.
+// IsStructural reports whether the query uses the relation of a span to the
+// spans above or below it.
 func IsStructural(e query.Expr) bool {
-	switch e := e.(type) {
-	case query.Child, query.Desc:
+	switch e.(type) {
+	case query.Child, query.Desc, query.Above, query.Within, query.Path, query.Between:
 		return true
-	case query.Not:
-		return IsStructural(e.X)
-	case query.Both:
-		return IsStructural(e.L) || IsStructural(e.R)
-	case query.Either:
-		return IsStructural(e.L) || IsStructural(e.R)
-	case query.Inter:
-		return IsStructural(e.L) || IsStructural(e.R)
 	}
-	return false
+	return slices.ContainsFunc(query.Parts(e), IsStructural)
 }
 
 func anyStages(t *rapid.T, draw func(*rapid.T) plan.Stage) []plan.Stage {
@@ -244,7 +237,7 @@ func AnyOutput(t *rapid.T) plan.Output {
 		o = plan.Output{
 			Stages: anyStages(t, func(t *rapid.T) plan.Stage {
 				if q := QueryOneLogDecides(t); chance(t, "where", 40) {
-					return plan.Stage{Kind: plan.StageWhere, Query: query.Format(q)}
+					return plan.Stage{Kind: plan.StageWhere, Query: selection.Format(q)}
 				}
 				return AnyAttrsStage(t)
 			}),

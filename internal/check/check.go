@@ -14,6 +14,7 @@ package check
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/view"
 )
 
@@ -57,9 +59,13 @@ const (
 type View struct {
 	spec    plan.Check
 	sel     query.Expr
-	anchor  query.Expr // every only
+	want    query.Expr // the selection as written: always changes sel
+	anchor  query.Expr // every and always
 	anchors []query.Expr
-	format  Format
+	// usesVars says of each anchor whether it uses variables that every's
+	// anchor may bind.
+	usesVars []bool
+	format   Format
 
 	traces  map[string]*judged
 	outcome Outcome
@@ -97,6 +103,7 @@ type judged struct {
 	shown    []string // the evidence for people: span names and short IDs
 	reasons  []string // why the trace is incomplete
 	anchors  []int    // matches of each anchor
+	lacking  []string // the span IDs of the anchors with too few items, for every
 	items    int      // items of Select, for run-wide counts
 }
 
@@ -104,40 +111,55 @@ type judged struct {
 func New(spec plan.Check, format Format) (*View, error) {
 	v := &View{spec: spec, format: format, traces: map[string]*judged{}, touched: map[string]bool{}, evicted: map[string]bool{}}
 	var err error
-	if v.sel, err = query.Parse(spec.Select); err != nil {
+	if v.sel, err = selection.Parse(spec.Select); err != nil {
 		return nil, err
 	}
-	if spec.Kind == plan.CheckEvery {
-		if v.anchor, err = query.Parse(spec.Anchor); err != nil {
+	if spec.Kind == plan.CheckEvery || spec.Kind == plan.CheckAlways {
+		if v.anchor, err = selection.Parse(spec.Anchor); err != nil {
 			return nil, err
 		}
 		v.anchors = append(v.anchors, v.anchor)
 	}
-	v.anchors = append(v.anchors, Anchors(v.sel)...)
+	v.usesVars = make([]bool, len(v.anchors))
+	for _, a := range Anchors(v.sel) {
+		v.anchors = append(v.anchors, a)
+		v.usesVars = append(v.usesVars, spec.Kind == plan.CheckEvery && len(query.Vars(a)) > 0)
+	}
 	if v.anchor != nil {
 		v.anchors = append(v.anchors, Anchors(v.anchor)...)
+		v.usesVars = append(v.usesVars, make([]bool, len(v.anchors)-len(v.usesVars))...)
+	}
+	v.want = v.sel
+	if spec.Kind == plan.CheckAlways {
+		// The items that break the rule.
+		v.sel = query.Inter{L: v.anchor, R: query.Not{X: v.sel}}
 	}
 	return v, nil
 }
 
-// Anchors are the selections that set the scope of a query: the left side
-// of each > and >>. Each must match in the run, or the check never ran.
+// Anchors are the selections that set the scope of a query: the upper side
+// of each relation between a span and what is below it, and the two ends of
+// between. Each must match in the run, or the check never ran.
 func Anchors(e query.Expr) []query.Expr {
+	var out []query.Expr
 	switch e := e.(type) {
 	case query.Child:
-		return append(append([]query.Expr{e.Parent}, Anchors(e.Parent)...), Anchors(e.Kid)...)
+		out = append(out, e.Parent)
 	case query.Desc:
-		return append(append([]query.Expr{e.Anc}, Anchors(e.Anc)...), Anchors(e.Kid)...)
-	case query.Both:
-		return append(Anchors(e.L), Anchors(e.R)...)
-	case query.Either:
-		return append(Anchors(e.L), Anchors(e.R)...)
-	case query.Inter:
-		return append(Anchors(e.L), Anchors(e.R)...)
-	case query.Not:
-		return Anchors(e.X)
+		out = append(out, e.Anc)
+	case query.Above:
+		out = append(out, e.X)
+	case query.Within:
+		out = append(out, e.X)
+	case query.Path:
+		out = append(out, e.X)
+	case query.Between:
+		out = append(out, e.From, e.To)
 	}
-	return nil
+	for _, p := range query.Parts(e) {
+		out = append(out, Anchors(p)...)
+	}
+	return out
 }
 
 // Observe judges nothing: a check judges whole traces. It records what
@@ -213,8 +235,8 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 	}
 	delete(v.touched, id)
 	j := &judged{revision: rev, outcome: Pass, reasons: r.Incomplete(id)}
-	for _, a := range v.anchors {
-		j.anchors = append(j.anchors, len(query.Eval(a, t).Spans))
+	for i := range v.anchors {
+		j.anchors = append(j.anchors, v.matchesOf(i, t))
 	}
 	res := query.Eval(v.sel, t)
 	j.items = items(v.sel, res, t)
@@ -222,7 +244,7 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 	// definite is a failure that no missing data could undo.
 	definite := false
 	switch v.spec.Kind {
-	case plan.CheckNever:
+	case plan.CheckNever, plan.CheckAlways:
 		if !res.Empty() {
 			// A bad item is bad whatever else is missing.
 			j.outcome, j.evidence, definite = Fail, keys(id, res), true
@@ -251,6 +273,8 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 				if c := v.spec.Count; c != nil && c.Op != "at_least" && n > c.N {
 					// Too many: data that is missing can only add more.
 					definite = true
+				} else {
+					j.lacking = append(j.lacking, a)
 				}
 			}
 		}
@@ -270,6 +294,35 @@ func (v *View) judge(r projection.Reader, id string, t *query.Trace) {
 		v.lacks(j, reasonEvicted)
 	}
 	v.traces[id] = j
+}
+
+// matchesOf counts the spans of anchor i in a trace. An anchor of every's has
+// that uses variables sees the values that each match of every's anchor binds,
+// and one of those is enough.
+func (v *View) matchesOf(i int, t *query.Trace) int {
+	n := 0
+	for env := range v.envsFor(v.usesVars[i], t) {
+		if n = len(query.EvalEnv(v.anchors[i], t, env).Spans); n > 0 {
+			break
+		}
+	}
+	return n
+}
+
+// envsFor are the values of variables to evaluate a selection with.
+func (v *View) envsFor(usesVars bool, t *query.Trace) iter.Seq[query.Env] {
+	return func(yield func(query.Env) bool) {
+		if !usesVars {
+			yield(nil)
+			return
+		}
+		for id := range query.Eval(v.anchor, t).Spans {
+			env, _ := query.BindSpan(v.anchor, t.Span(id), t, nil)
+			if !yield(env) {
+				return
+			}
+		}
+	}
 }
 
 // items counts what a selection holds: logs for a log query, else spans
@@ -352,14 +405,23 @@ func keys(trace string, r query.Result) []string {
 // and reports.
 func (v *View) Finish(r projection.Reader) []string {
 	v.Render(r, view.Viewport{})
+	return v.report(r, true)
+}
 
+// Interim is the report on the traces judged so far, while the run goes on.
+// A trace that breaks the check fails it. Until then the check is incomplete:
+// what it lacks can still come, and so can what breaks it.
+func (v *View) Interim(r projection.Reader) []string { return v.report(r, false) }
+
+// report decides the run-wide statements and writes the report.
+func (v *View) report(r projection.Reader, final bool) []string {
 	// What the run lost. Shed telemetry may have belonged to any trace,
 	// judged before the shed or after.
 	var lost []string
 	if v.interrupted {
 		lost = append(lost, reasonInterrupted)
 	}
-	if !v.drained {
+	if final && !v.drained {
 		lost = append(lost, reasonNoDrain)
 	}
 	if v.shed {
@@ -376,6 +438,10 @@ func (v *View) Finish(r projection.Reader) []string {
 		v.outcome = Incomplete
 		notes = append(notes, "incomplete run: "+strings.Join(lost, ", "))
 	}
+	if !final && v.outcome == Pass {
+		v.outcome = Incomplete
+		notes = append(notes, fmt.Sprintf("the run goes on: %d trace(s) judged", len(ids)))
+	}
 	for _, id := range ids {
 		switch v.traces[id].outcome {
 		case Fail:
@@ -387,6 +453,9 @@ func (v *View) Finish(r projection.Reader) []string {
 		}
 	}
 
+	// What the check has too few of.
+	var hunts []hunt
+
 	// The anchor rule: each anchor must match somewhere in the run.
 	for i, a := range v.anchors {
 		n := 0
@@ -395,9 +464,12 @@ func (v *View) Finish(r projection.Reader) []string {
 				n += j.anchors[i]
 			}
 		}
-		if n == 0 {
+		if n == 0 && !final {
+			notes = append(notes, selection.Format(a)+" has matched nothing yet")
+		} else if n == 0 {
 			v.outcome = Fail
-			notes = append(notes, "check never exercised: "+query.Format(a)+" matched nothing")
+			notes = append(notes, "check never exercised: "+selection.Format(a)+" matched nothing")
+			hunts = append(hunts, hunt{sel: a, usesVars: v.usesVars[i]})
 		}
 	}
 
@@ -407,24 +479,38 @@ func (v *View) Finish(r projection.Reader) []string {
 	}
 	switch v.spec.Kind {
 	case plan.CheckSome:
-		if total == 0 {
+		switch {
+		case total == 0 && !final:
+			notes = append(notes, "nothing has matched "+selection.Format(v.sel)+" yet")
+		case total == 0:
 			v.outcome = Fail
-			notes = append(notes, "nothing matched "+query.Format(v.sel))
+			notes = append(notes, "nothing matched "+selection.Format(v.sel))
+			hunts = append(hunts, hunt{sel: v.want})
+		case !final:
+			notes = append(notes, fmt.Sprintf("%d matched so far", total))
 		}
 	case plan.CheckCount:
-		if !v.spec.Count.Accepts(total) {
+		c := v.spec.Count
+		switch {
+		case !final && (total < c.N || c.Accepts(total)):
+			notes = append(notes, fmt.Sprintf("%d matched so far, want %s %d", total, strings.ReplaceAll(c.Op, "_", " "), c.N))
+		case !c.Accepts(total):
 			v.outcome = Fail
-			notes = append(notes, fmt.Sprintf("%d matched, want %s %d", total, strings.ReplaceAll(v.spec.Count.Op, "_", " "), v.spec.Count.N))
+			notes = append(notes, fmt.Sprintf("%d matched, want %s %d", total, strings.ReplaceAll(c.Op, "_", " "), c.N))
+			if total < c.N {
+				hunts = append(hunts, hunt{sel: v.want})
+			}
 		}
 	}
 
+	misses := v.nearMisses(r, hunts)
 	if v.format == NDJSON {
-		return v.ndjson(ids, notes)
+		return v.ndjson(ids, notes, misses)
 	}
-	return v.text(ids, notes)
+	return v.text(ids, notes, misses)
 }
 
-func (v *View) text(ids []string, notes []string) []string {
+func (v *View) text(ids, notes []string, misses *[]nearMiss) []string {
 	lines := []string{fmt.Sprintf("praytel: check %s: %s", v.spec.Name, strings.ToUpper(string(v.outcome)))}
 	for _, id := range ids {
 		j := v.traces[id]
@@ -438,6 +524,9 @@ func (v *View) text(ids []string, notes []string) []string {
 	for _, n := range notes {
 		lines = append(lines, "  "+n)
 	}
+	if misses != nil {
+		lines = append(lines, missLines(*misses)...)
+	}
 	return lines
 }
 
@@ -449,9 +538,12 @@ type record struct {
 	Evidence          []string `json:"evidence,omitempty"`
 	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
 	Notes             []string `json:"notes,omitempty"`
+	// NearMisses is on the record of the run, if the check failed for want of
+	// a span. It is empty if there is no candidate.
+	NearMisses *[]nearMiss `json:"near_misses,omitempty"`
 }
 
-func (v *View) ndjson(ids []string, notes []string) []string {
+func (v *View) ndjson(ids, notes []string, misses *[]nearMiss) []string {
 	var lines []string
 	emit := func(r record) {
 		b, _ := json.Marshal(r)
@@ -462,7 +554,7 @@ func (v *View) ndjson(ids []string, notes []string) []string {
 		emit(record{Check: v.spec.Name, TraceID: id, Revision: j.revision, Outcome: j.outcome,
 			Evidence: j.evidence, IncompleteReasons: j.reasons})
 	}
-	emit(record{Check: v.spec.Name, Outcome: v.outcome, Notes: notes})
+	emit(record{Check: v.spec.Name, Outcome: v.outcome, Notes: notes, NearMisses: misses})
 	return lines
 }
 

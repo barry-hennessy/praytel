@@ -27,7 +27,8 @@ internal/plan/starlark  --execute front-end: Starlark → plan
 internal/pipeline       driver goroutine; Stage, View and Sink interfaces
 internal/view/...       tree, graph, stream, check, table
 internal/sink           stdout, stderr, file, exit code, TUI panes
-internal/query          query language: parser, type checker, evaluator
+internal/query          query tree and its evaluator
+internal/selection      Starlark builders ↔ query tree, canonical text
 ```
 
 `internal/query` replaces the glob evaluator of `internal/filter`. The views and sinks replace `internal/render/stream` and `internal/render/tui`.
@@ -66,7 +67,7 @@ Pipeline channels **block**; they do not drop.
 
 Filters are stages and queries. A record-local query decides when the event arrives, so it can operate on each event. A structural query can decide only from the projection, at the trigger `tick`, `settled` or `final`. A child span can arrive before its parent link, and a log can get its span late. Thus a filter is not a single drop-pipe in front of every output.
 
-The TUI is a sink. It shows panes in tabs. Each pane is one output. The driver owns the data. The TUI owns the screen. The TUI stays until quit or process `ctx`.
+The TUI is a sink. It shows panes in tabs. Each pane is one output, and has a Starlark program that the user can change. The driver owns the data. The TUI owns the screen. The TUI stays until quit or process `ctx`.
 
 Visual design (colours, TUI chrome, how orphans look) is not specified here.
 

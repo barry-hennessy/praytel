@@ -34,7 +34,7 @@ func TestPanesCycleInPlanOrder(t *testing.T) {
 		{Name: "graph", Kind: PaneGraph},
 		{Name: "logs", Kind: PaneStream},
 	})
-	want := []viewMode{viewTree, viewGraph, viewStream, viewTree}
+	want := []viewMode{viewTree, viewGraph, viewLines, viewTree}
 	for i, v := range want {
 		if m.view != v || m.pane != i%3 {
 			t.Fatalf("step %d: view %d pane %d, want view %d pane %d", i, m.view, m.pane, v, i%3)
@@ -45,7 +45,7 @@ func TestPanesCycleInPlanOrder(t *testing.T) {
 
 func TestStreamPaneShowsLines(t *testing.T) {
 	m := paneModel([]Pane{{Name: "logs", Kind: PaneStream}})
-	if m.view != viewStream {
+	if m.view != viewLines {
 		t.Fatalf("view %d", m.view)
 	}
 	out := m.View()
@@ -81,7 +81,8 @@ func TestPaneStagesApplyToThatPaneOnly(t *testing.T) {
 
 func TestDefaultPanesAreTreeThenGraph(t *testing.T) {
 	m := NewModel(nil, nil)
-	if len(m.panes) != 2 || m.panes[0].Kind != PaneTree || m.panes[1].Kind != PaneGraph || m.view != viewTree {
+	if len(m.panes) != 2 || m.panes[0].Kind != PaneTree || m.panes[1].Kind != PaneGraph || m.view != viewTree ||
+		m.panes[0].Program != "tree()" || m.panes[1].Program != "graph()" {
 		t.Fatalf("panes %+v view %d", m.panes, m.view)
 	}
 	m = NewModel(nil, nil).WithPanes(nil)

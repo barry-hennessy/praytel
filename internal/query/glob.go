@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// GlobRegexp is the regular expression (for =~, so anchored) that matches
+// GlobRegexp is the regular expression (for match, so anchored) that matches
 // what the glob g matches, with the rules of the focus and exclude flags:
 // path.Match syntax, where * and ? also match "/".
 func GlobRegexp(g string) (string, error) {

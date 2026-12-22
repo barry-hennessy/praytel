@@ -55,31 +55,37 @@ func judge(t *testing.T, c plan.Check, f *projection.Forest) (*check.View, []str
 }
 
 func TestOutcomes(t *testing.T) {
-	q := `span{ span:name = "query" }`
-	r := `span{ span:name = "request" }`
+	q := `span(name = "query")`
+	r := `span(name = "request")`
 	cases := map[string]struct {
 		c    plan.Check
 		want check.Outcome
 		note string
 	}{
-		"never passes": {plan.Check{Kind: plan.CheckNever, Select: `span{ span:name = "DROP" }`}, check.Pass, ""},
-		"never fails with the span": {plan.Check{Kind: plan.CheckNever, Select: `span{ span:status = error }`},
+		"never passes": {plan.Check{Kind: plan.CheckNever, Select: `span(name = "DROP")`}, check.Pass, ""},
+		"never fails with the span": {plan.Check{Kind: plan.CheckNever, Select: `span(status = "error")`},
 			check.Fail, "trace t1 revision"},
-		"never with structure": {plan.Check{Kind: plan.CheckNever, Select: r + ` >> span{ span:status = error }`},
+		"never with structure": {plan.Check{Kind: plan.CheckNever, Select: r + ` >> span(status = "error")`},
 			check.Fail, "query (q1)"},
-		"never with an anchor that never matched": {plan.Check{Kind: plan.CheckNever, Select: `span{ span:name = "checkout" } >> span{}`},
+		"never with an anchor that never matched": {plan.Check{Kind: plan.CheckNever, Select: `span(name = "checkout") >> span()`},
+			check.Fail, "check never exercised"},
+		"never with a lower end that never matched": {plan.Check{Kind: plan.CheckNever, Select: `between(` + r + `, span(name = "checkout")) & span(status = "error")`},
+			check.Fail, `check never exercised: span(name = "checkout")`},
+		"never above, with an anchor that never matched": {plan.Check{Kind: plan.CheckNever, Select: `span(name = "checkout") << span()`},
+			check.Fail, "check never exercised"},
+		"never of a count, with an anchor that never matched": {plan.Check{Kind: plan.CheckNever, Select: `count(span(name = "checkout") >> span(), at_least = 2)`},
 			check.Fail, "check never exercised"},
 		"every passes": {plan.Check{Kind: plan.CheckEvery, Anchor: r, Select: q}, check.Pass, ""},
-		"every fails for the anchor without one": {plan.Check{Kind: plan.CheckEvery, Anchor: `span{}`, Select: q},
+		"every fails for the anchor without one": {plan.Check{Kind: plan.CheckEvery, Anchor: `span()`, Select: q},
 			check.Fail, "query (q1)"},
 		"every with at_most": {plan.Check{Kind: plan.CheckEvery, Anchor: r, Select: q, Count: &plan.Count{Op: "at_most", N: 1}},
 			check.Fail, "request (r1) has 2"},
 		"every with at_least": {plan.Check{Kind: plan.CheckEvery, Anchor: r, Select: q, Count: &plan.Count{Op: "at_least", N: 1}},
 			check.Pass, ""},
-		"every whose anchor never matched": {plan.Check{Kind: plan.CheckEvery, Anchor: `span{ span:name = "checkout" }`, Select: q},
+		"every whose anchor never matched": {plan.Check{Kind: plan.CheckEvery, Anchor: `span(name = "checkout")`, Select: q},
 			check.Fail, "check never exercised"},
-		"some passes":  {plan.Check{Kind: plan.CheckSome, Select: `span{ span:name = "cron" }`}, check.Pass, ""},
-		"some fails":   {plan.Check{Kind: plan.CheckSome, Select: `span{ span:name = "backup" }`}, check.Fail, "nothing matched"},
+		"some passes":  {plan.Check{Kind: plan.CheckSome, Select: `span(name = "cron")`}, check.Pass, ""},
+		"some fails":   {plan.Check{Kind: plan.CheckSome, Select: `span(name = "backup")`}, check.Fail, "nothing matched"},
 		"count passes": {plan.Check{Kind: plan.CheckCount, Select: q, Count: &plan.Count{Op: "exactly", N: 3}}, check.Pass, ""},
 		"count fails":  {plan.Check{Kind: plan.CheckCount, Select: q, Count: &plan.Count{Op: "at_most", N: 2}}, check.Fail, "3 matched, want at most 2"},
 	}
@@ -106,7 +112,7 @@ func TestIncompleteNeverPasses(t *testing.T) {
 	f.Apply(domain.SpanUpserted{TraceID: "t2", SpanID: "lost", Name: "query"})
 	f.Apply(domain.SpanParentLinked{TraceID: "t2", SpanID: "lost", ParentSpanID: "gone"})
 	f.Apply(domain.SpanClosed{TraceID: "t2", SpanID: "lost"})
-	v, lines := judge(t, plan.Check{Kind: plan.CheckNever, Select: `span{ span:name = "DROP" }`}, f)
+	v, lines := judge(t, plan.Check{Kind: plan.CheckNever, Select: `span(name = "DROP")`}, f)
 	if v.Outcome() != check.Incomplete || v.ExitCode() != check.IncompleteExit {
 		t.Fatalf("outcome %s\n%s", v.Outcome(), strings.Join(lines, "\n"))
 	}
@@ -123,7 +129,7 @@ func TestLateSpanReopensTheJudgement(t *testing.T) {
 		f.Apply(ev)
 	}
 	v, err := check.New(plan.Check{Kind: plan.CheckEvery, Name: "every",
-		Anchor: `span{ span:name = "request" }`, Select: `span{ span:name = "auth" }`}, check.Text)
+		Anchor: `span(name = "request")`, Select: `span(name = "auth")`}, check.Text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +149,7 @@ func TestLateSpanReopensTheJudgement(t *testing.T) {
 // A judgement made before the trace was evicted stays.
 func TestEvictedTraceKeepsItsJudgement(t *testing.T) {
 	f := shop()
-	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}, check.Text)
+	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span(status = "error")`}, check.Text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +167,7 @@ func TestEvictedTraceKeepsItsJudgement(t *testing.T) {
 // did not see: a trace evicted before it was judged, or judged and then
 // changed; shed telemetry; a drain that never completed; a run cut short.
 func TestLostDataNeverPasses(t *testing.T) {
-	noErrors := plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:name = "DROP" }`}
+	noErrors := plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span(name = "DROP")`}
 	cases := map[string]struct {
 		run    func(v *check.View, f *projection.Forest)
 		want   check.Outcome
@@ -237,7 +243,7 @@ func TestLostDataNeverPasses(t *testing.T) {
 
 	t.Run("a failure stays a failure", func(t *testing.T) {
 		f := shop()
-		v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}, check.Text)
+		v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span(status = "error")`}, check.Text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +258,7 @@ func TestLostDataNeverPasses(t *testing.T) {
 }
 
 func TestNDJSON(t *testing.T) {
-	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "no errors", Select: `span{ span:status = error }`}, check.NDJSON)
+	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "no errors", Select: `span(status = "error")`}, check.NDJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +309,7 @@ func TestLateEventsAfterEviction(t *testing.T) {
 		v.Finish(f)
 		return v.Outcome()
 	}
-	never := plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}
+	never := plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span(status = "error")`}
 	if got := run(never, false); got != check.Incomplete {
 		t.Fatalf("evicted before it was judged, then a late event: %s, want incomplete", got)
 	}
@@ -318,7 +324,7 @@ func TestCountsLogsOnNoSpan(t *testing.T) {
 	f := projection.New()
 	f.Apply(domain.SpanUpserted{TraceID: "run", SpanID: "proc", Name: "process", Synthetic: true})
 	f.Apply(domain.LogReceived{ID: "l1", TraceID: "run", SpanID: "proc", Body: "panic"})
-	sel := `log{} || span{ exists(span.n) }`
+	sel := `log() | span(attrs = {"n": exists()})`
 	for name, c := range map[string]plan.Check{
 		"never":           {Kind: plan.CheckNever, Select: sel},
 		"count exactly 0": {Kind: plan.CheckCount, Select: sel, Count: &plan.Count{Op: "exactly", N: 0}},
@@ -335,7 +341,7 @@ func TestCountsLogsOnNoSpan(t *testing.T) {
 // A trace's revision starts again after an eviction, so the same number
 // does not mean the same trace: what arrives afterwards is judged.
 func TestJudgesAgainAfterEviction(t *testing.T) {
-	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span{ span:status = error }`}, check.Text)
+	v, err := check.New(plan.Check{Kind: plan.CheckNever, Name: "never", Select: `span(status = "error")`}, check.Text)
 	if err != nil {
 		t.Fatal(err)
 	}

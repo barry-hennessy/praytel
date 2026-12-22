@@ -18,33 +18,32 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/barry-hennessy/praytel/internal/plan"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // fileOptions lets scripts use top-level loops and conditionals (to make
-// many outputs or checks) and reassign globals.
+// many outputs or checks). A global name is assigned once, as in Bazel; a
+// loop variable at the top level is a global name.
 var fileOptions = &syntax.FileOptions{
 	Set:             true,
 	While:           true,
 	TopLevelControl: true,
-	GlobalReassign:  true,
+	GlobalReassign:  false,
 }
 
-// Compile runs each value of --execute in order and returns the plan they
-// declare. A value that ends with ".star" is a path to a file, relative to
-// dir; any other value is Starlark code. print() writes to stdout's
-// neighbour, w.
-func Compile(values []string, dir string, w io.Writer) (plan.Plan, error) {
-	c := &compiler{dir: dir, print: w, modules: map[string]*module{}}
-	for i, v := range values {
-		var err error
-		if strings.HasSuffix(v, ".star") {
-			err = c.file(v)
-		} else {
-			err = c.snippet(fmt.Sprintf("-e[%d]", i+1), v)
-		}
-		if err != nil {
-			return plan.Plan{}, err
-		}
+// Compile runs the value of --execute and returns the plan it declares. A
+// value that ends with ".star" is a path to a file, relative to dir; any
+// other value is Starlark code. print() writes to stdout's neighbour, w.
+func Compile(src, dir string, w io.Writer) (plan.Plan, error) {
+	c := newCompiler(dir, w)
+	var err error
+	if strings.HasSuffix(src, ".star") {
+		err = c.file(src)
+	} else {
+		err = c.snippet("-e", src)
+	}
+	if err := errors.Join(err, c.env.BoolUses()); err != nil {
+		return plan.Plan{}, err
 	}
 	return c.finish()
 }
@@ -61,6 +60,18 @@ type compiler struct {
 	print   io.Writer
 	outputs []*located
 	modules map[string]*module
+
+	env         *selection.Env
+	predeclared sl.StringDict
+
+	// pane is true for a pane program, which cannot call output().
+	pane bool
+}
+
+func newCompiler(dir string, w io.Writer) *compiler {
+	c := &compiler{dir: dir, print: w, modules: map[string]*module{}, env: selection.NewEnv()}
+	c.predeclared = c.builtins()
+	return c
 }
 
 type module struct {
@@ -92,14 +103,27 @@ func (c *compiler) thread(name string, collect bool) *sl.Thread {
 
 func (c *compiler) snippet(name, src string) error {
 	if _, err := fileOptions.ParseExpr(name, src, 0); err == nil {
-		v, err := sl.EvalOptions(fileOptions, c.thread(name, true), name, src, predeclared)
-		if err != nil {
-			return scriptError(err)
-		}
-		return c.addValue(v, syntax.MakePosition(&name, 1, 1))
+		th := c.thread(name, true)
+		return c.env.Run(th, func() error {
+			v, err := sl.EvalOptions(fileOptions, th, name, src, c.predeclared)
+			if err != nil {
+				return scriptError(err)
+			}
+			return c.addValue(v, syntax.MakePosition(&name, 1, 1))
+		})
 	}
-	_, err := sl.ExecFileOptions(fileOptions, c.thread(name, true), name, src, predeclared)
+	_, err := c.exec(name, src, true)
 	return scriptError(err)
+}
+
+// exec runs a program; collect lets it declare outputs and checks.
+func (c *compiler) exec(name string, src any, collect bool) (globals sl.StringDict, err error) {
+	th := c.thread(name, collect)
+	err = c.env.Run(th, func() (err error) {
+		globals, err = sl.ExecFileOptions(fileOptions, th, name, src, c.predeclared)
+		return err
+	})
+	return globals, err
 }
 
 func (c *compiler) file(p string) error {
@@ -112,7 +136,7 @@ func (c *compiler) file(p string) error {
 	if err != nil {
 		return fmt.Errorf("--execute %s: %w", p, err)
 	}
-	_, err = sl.ExecFileOptions(fileOptions, c.thread(p, true), p, src, predeclared)
+	_, err = c.exec(p, src, true)
 	return scriptError(err)
 }
 
@@ -134,7 +158,7 @@ func (c *compiler) load(_ *sl.Thread, name string) (sl.StringDict, error) {
 	c.modules[clean] = m
 	src, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(clean)))
 	if err == nil {
-		m.globals, err = sl.ExecFileOptions(fileOptions, c.thread(clean, false), clean, src, predeclared)
+		m.globals, err = c.exec(clean, src, false)
 	}
 	m.err, m.loading = err, false
 	return m.globals, m.err
@@ -142,8 +166,14 @@ func (c *compiler) load(_ *sl.Thread, name string) (sl.StringDict, error) {
 
 func (c *compiler) addValue(v sl.Value, pos syntax.Position) error {
 	switch v := v.(type) {
-	case sl.NoneType, *count:
-		// A count declared itself when it was made.
+	case sl.NoneType:
+		return nil
+	case *check:
+		// A check declared itself when it was made, except in a module.
+		if v.decl == nil {
+			v.decl = &located{out: checkOutput(v.spec), pos: pos}
+			c.outputs = append(c.outputs, v.decl)
+		}
 		return nil
 	case *part:
 		o, err := v.output()

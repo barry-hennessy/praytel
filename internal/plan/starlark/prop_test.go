@@ -1,16 +1,21 @@
 package starlark_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"pgregory.net/rapid"
 
+	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/plan/starlark"
 	"github.com/barry-hennessy/praytel/internal/proptest"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // These property tests state rules of design/PIPELINE.md about --execute,
@@ -18,90 +23,121 @@ import (
 // proptest.Check(t, setup, test): the setup function above a test draws
 // its case, and the test runs the code and then checks the result.
 
-// twoSpellings is one selection written both ways a script can write it.
-type twoSpellings struct {
-	builder string // Starlark builder calls: span(name = "GET") & ~log()
-	text    string // the query language:     span{ span:name = "GET" } & !log{}
-}
-
-// oneSelector is a single span(...) or log(...) call and its query text.
-func oneSelector(t *rapid.T) twoSpellings {
-	word := rapid.SampledFrom([]string{"GET", "query", "auth"}).Draw(t, "word")
-	return rapid.SampledFrom([]twoSpellings{
-		{`span()`, `span{}`},
-		{`log()`, `log{}`},
-		{fmt.Sprintf(`span(name = %q)`, word), fmt.Sprintf(`span{ span:name = %q }`, word)},
-		{fmt.Sprintf(`span(component = match(%q))`, word), fmt.Sprintf(`span{ span:component =~ %q }`, word)},
-		{fmt.Sprintf(`span(status = "error", service = %q)`, word), fmt.Sprintf(`span{ span:status = error && resource.service.name = %q }`, word)},
-		{fmt.Sprintf(`span(attrs = {"k": %q, "n": 3})`, word), fmt.Sprintf(`span{ span.k = %q && span.n = 3 }`, word)},
-		{fmt.Sprintf(`log(body = contains(%q))`, word), fmt.Sprintf(`log{ log:body *= %q }`, word)},
-		{`log(severity = 17, attrs = {"flag": True})`, `log{ log:severity = 17 && log.flag = true }`},
-	}).Draw(t, "selector")
-}
-
-// anySelection joins selectors with every operator the builders have, and
-// writes the same thing with the query language's operator.
-func anySelection(t *rapid.T, depth int) twoSpellings {
-	if depth == 0 || rapid.IntRange(0, 2).Draw(t, "stop here") == 0 {
-		return oneSelector(t)
-	}
-	a, b := anySelection(t, depth-1), anySelection(t, depth-1)
-	switch rapid.SampledFrom([]string{"&", "|", "~", ">>", "child_of"}).Draw(t, "operator") {
-	case "&":
-		return twoSpellings{fmt.Sprintf(`(%s & %s)`, a.builder, b.builder), fmt.Sprintf(`(%s & %s)`, a.text, b.text)}
-	case "|":
-		return twoSpellings{fmt.Sprintf(`(%s | %s)`, a.builder, b.builder), fmt.Sprintf(`(%s || %s)`, a.text, b.text)}
-	case "~":
-		return twoSpellings{fmt.Sprintf(`(~%s)`, a.builder), fmt.Sprintf(`!(%s)`, a.text)}
-	case ">>":
-		return twoSpellings{fmt.Sprintf(`(%s >> %s)`, a.builder, b.builder), fmt.Sprintf(`(%s >> %s)`, a.text, b.text)}
-	default: // b.child_of(a) is the query language's a > b
-		return twoSpellings{fmt.Sprintf(`%s.child_of(%s)`, b.builder, a.builder), fmt.Sprintf(`(%s > %s)`, a.text, b.text)}
+// anyCheckCall is a check over any selections, as canonical text.
+func anyCheckCall(t *rapid.T) string {
+	sel := func() string { return selection.Format(proptest.AnyQuery(t)) }
+	n := rapid.IntRange(0, 9).Draw(t, "n")
+	switch kind := rapid.SampledFrom([]string{"never", "some", "at_least", "at_most", "exactly", "every", "every count", "always"}).Draw(t, "check"); kind {
+	case "never", "some":
+		return fmt.Sprintf("%s(%s)", kind, sel())
+	case "every":
+		return fmt.Sprintf("every(%s, has = %s)", sel(), sel())
+	case "every count":
+		return fmt.Sprintf("every(%s, has = at_most(%d, %s))", sel(), n, sel())
+	case "always":
+		return fmt.Sprintf("always(%s, ~%s)", sel(), "span()") // ~ never selects logs
+	default:
+		return fmt.Sprintf("%s(%d, %s)", kind, n, sel())
 	}
 }
 
-func anySelectionOfDepthThree(t *rapid.T) twoSpellings { return anySelection(t, 3) }
-
-// "Queries go into Starlark as strings or as builder calls. Both make the
-// same query tree."
-func TestPropBuildersAndQueryStringsMakeTheSameQuery(t *testing.T) {
-	proptest.Check(t, anySelectionOfDepthThree, func(rt *rapid.T, sel twoSpellings) {
-		fromBuilders, buildersErr := whereQuery(t, sel.builder)
-		fromString, stringErr := whereQuery(t, fmt.Sprintf("%q", sel.text))
-
-		if buildersErr != nil {
-			rt.Fatalf("%s: %v", sel.builder, buildersErr)
+// "A plan is Starlark text. You can copy a check from --print-plan into a
+// script": the name of a check without one of its own is the call that
+// makes it, and its selections are expressions.
+func TestPropACheckNamesTheCallThatMakesIt(t *testing.T) {
+	proptest.Check(t, anyCheckCall, func(rt *rapid.T, call string) {
+		p, err := starlark.Compile(call, t.TempDir(), io.Discard)
+		if err != nil {
+			rt.Fatalf("%s: %v", call, err)
 		}
-		if stringErr != nil {
-			rt.Fatalf("%s: %v", sel.text, stringErr)
-		}
-		if fromBuilders != fromString {
-			rt.Fatalf("builders: %s\n  made: %s\nstring:   %s\n  made: %s", sel.builder, fromBuilders, sel.text, fromString)
-		}
-		if _, err := query.Parse(fromBuilders); err != nil {
-			rt.Fatalf("the plan's query %q does not parse: %v", fromBuilders, err)
+		sameWhenCopied(rt, p)
+		if name := p.Outputs[0].View.Check.Name; name != call {
+			rt.Fatalf("%s is named %s", call, name)
 		}
 	})
 }
 
+type fataler interface{ Fatalf(string, ...any) }
+
+// sameWhenCopied compiles the selections and check names of a plan and
+// wants the plan's own outputs back.
+func sameWhenCopied(t fataler, p plan.Plan) {
+	compile := func(src string) plan.Output {
+		q, err := starlark.Compile(src, ".", io.Discard)
+		if err != nil {
+			t.Fatalf("%s, copied from a plan: %v", src, err)
+		}
+		if len(q.Outputs) != 1 {
+			t.Fatalf("%s makes %d outputs", src, len(q.Outputs))
+		}
+		return q.Outputs[0]
+	}
+	for _, o := range p.Outputs {
+		for _, s := range o.Stages {
+			if s.Kind != plan.StageWhere {
+				continue
+			}
+			if got := compile("where(" + s.Query + ") | tree() | final | stdout").Stages[0]; got != s {
+				t.Fatalf("where(%s) makes %+v", s.Query, got)
+			}
+		}
+		if o.View.Kind == plan.ViewTable {
+			if got := compile("table(" + o.View.Select + `, columns = ["name"]) | final | stdout`).View.Select; got != o.View.Select {
+				t.Fatalf("table(%s) makes %s", o.View.Select, got)
+			}
+		}
+		c := o.View.Check
+		if c == nil {
+			continue
+		}
+		if strings.HasPrefix(c.Name, c.Kind+"(") || (c.Kind == plan.CheckCount && strings.HasPrefix(c.Name, c.Count.Op+"(")) {
+			if got := compile(c.Name); !reflect.DeepEqual(got, o) {
+				t.Fatalf("%s makes %+v, want %+v", c.Name, got, o)
+			}
+			continue
+		}
+		// A check with a name of its own: its selections.
+		if got := compile("never(" + c.Select + ")").View.Check.Select; got != c.Select {
+			t.Fatalf("never(%s) makes %s", c.Select, got)
+		}
+	}
+}
+
+func TestThePlanGoldensCanBeCopied(t *testing.T) {
+	files, _ := filepath.Glob("testdata/*.json")
+	if len(files) == 0 {
+		t.Fatal("no goldens")
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p plan.Plan
+		if err := json.Unmarshal(b, &p); err != nil {
+			t.Fatal(err)
+		}
+		sameWhenCopied(t, p)
+	}
+}
+
 // anyScript is a script of one output: stages, a view, a trigger, a sink.
 func anyScript(t *rapid.T) string {
-	sel := anySelection(t, 3)
 	output := rapid.SampledFrom([]string{
 		`snapshot("tree") | final | stdout | exit`,
 		`snapshot("tree", "graph", logs = True) | final | stderr`,
 		`tree() | tick | pane("left")`,
 		`graph() | tick | pane("right")`,
 	}).Draw(t, "output")
-	return fmt.Sprintf(`no_attrs() | where(%s) | %s`, sel.builder, output)
+	return fmt.Sprintf(`no_attrs() | where(%s) | %s`, selection.Format(proptest.AnyQuery(t)), output)
 }
 
 // "A script always gives the same plan": it has no clock, no randomness
 // and no I/O to read, so compiling it twice cannot differ.
 func TestPropAScriptAlwaysGivesTheSamePlan(t *testing.T) {
 	proptest.Check(t, anyScript, func(rt *rapid.T, script string) {
-		once, onceErr := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
-		again, againErr := starlark.Compile([]string{script}, t.TempDir(), io.Discard)
+		once, onceErr := starlark.Compile(script, t.TempDir(), io.Discard)
+		again, againErr := starlark.Compile(script, t.TempDir(), io.Discard)
 
 		if onceErr != nil || againErr != nil {
 			rt.Fatalf("%s: %v, %v", script, onceErr, againErr)

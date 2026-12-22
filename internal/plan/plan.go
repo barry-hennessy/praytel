@@ -14,6 +14,7 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/attrspec"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // Plan is a list of outputs.
@@ -37,7 +38,8 @@ const (
 	StageAttrs = "attrs"
 	// StageNoAttrs hides every attribute.
 	StageNoAttrs = "no_attrs"
-	// StageWhere keeps what Query selects (see internal/query).
+	// StageWhere keeps what Query, a selection as canonical text, selects
+	// (see internal/selection).
 	StageWhere = "where"
 )
 
@@ -75,6 +77,10 @@ const (
 	// CheckEvery: each item of Anchor has an item of Select below it (or,
 	// with Count, a number of them that Count accepts).
 	CheckEvery = "every"
+	// CheckAlways: each item of Anchor is also in Select. It is never of
+	// Anchor & ~Select, so Select cannot select logs when Anchor does: ~
+	// gives spans.
+	CheckAlways = "always"
 	// CheckCount: the number of items of Select in the run is one that
 	// Count accepts.
 	CheckCount = "count"
@@ -97,7 +103,8 @@ func (c Count) Accepts(n int) bool {
 	return n == c.N
 }
 
-// Check is a statement about selections. Its queries are query text.
+// Check is a statement about selections, each written as canonical text (see
+// internal/selection).
 type Check struct {
 	Kind   string `json:"kind"`
 	Select string `json:"select"`
@@ -216,7 +223,7 @@ func (o Output) validate() error {
 			errs = append(errs, errors.New("view table needs columns"))
 		}
 		for _, c := range o.View.Columns {
-			if err := query.CheckColumn(c); err != nil {
+			if _, err := selection.Column(c); err != nil {
 				errs = append(errs, fmt.Errorf("view table: %w", err))
 			}
 		}
@@ -277,7 +284,7 @@ func (o Output) validate() error {
 
 // parseQuery checks a query that stands alone.
 func parseQuery(src string) error {
-	e, err := query.Parse(src)
+	e, err := selection.Parse(src)
 	if err != nil {
 		return err
 	}
@@ -289,7 +296,7 @@ func parseQuery(src string) error {
 // that a single log decides (design/PIPELINE.md, rule 4). Every other view
 // reads the projection, where any query works.
 func (o Output) validateWhere(src string) error {
-	e, err := query.Parse(src)
+	e, err := selection.Parse(src)
 	if err != nil {
 		return err
 	}
@@ -298,7 +305,7 @@ func (o Output) validateWhere(src string) error {
 	}
 	if o.View.Kind == ViewStream {
 		if k, local := query.RecordLocal(e); !local || k != query.KindLog {
-			return fmt.Errorf("the stream can only keep logs one at a time: %s needs a log{…} query of single logs, or a view that reads the trace", query.Format(e))
+			return fmt.Errorf("the stream can only keep logs one at a time: %s needs a log(...) selection of single logs, or a view that reads the trace", selection.Format(e))
 		}
 	}
 	return nil
@@ -310,7 +317,7 @@ func (c *Check) validate() error {
 	}
 	var errs []error
 	parse := func(what, src string) query.Expr {
-		e, err := query.Parse(src)
+		e, err := selection.Parse(src)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("check %s: %s: %w", c.Name, what, err))
 		}
@@ -328,13 +335,21 @@ func (c *Check) validate() error {
 		if anchor := parse("anchor", c.Anchor); anchor != nil && sel != nil {
 			vars(query.CheckVarsBelow(anchor, sel))
 		}
+	case CheckAlways:
+		if anchor := parse("anchor", c.Anchor); anchor != nil && sel != nil {
+			vars(query.CheckVars(anchor))
+			vars(query.CheckVars(sel))
+			if query.SelectsLogs(anchor) && query.SelectsLogs(sel) {
+				errs = append(errs, fmt.Errorf("check %s: always cannot compare logs with logs, because ~ gives spans: say which logs are wrong with never(log(...))", c.Name))
+			}
+		}
 	default:
 		if sel != nil {
 			vars(query.CheckVars(sel))
 		}
 	}
 	switch c.Kind {
-	case CheckNever, CheckSome, CheckEvery:
+	case CheckNever, CheckSome, CheckEvery, CheckAlways:
 	case CheckCount:
 		if c.Count == nil {
 			errs = append(errs, fmt.Errorf("check %s needs a count", c.Name))
@@ -358,14 +373,15 @@ func (c *Check) validate() error {
 // triggerFits reports whether a view can run with a trigger. The stream
 // makes lines per event (each, or a pane's tick); the tree and graph render
 // the projection (a pane's tick, or a trace or the run when it is settled or
-// final); the snapshot renders once a trace or the run is done.
+// final); so do the snapshot and the table. A check judges a trace or the run
+// when it is done.
 func triggerFits(view string, t Trigger) bool {
 	switch view {
 	case ViewStream:
 		return t == Each || t == Tick
-	case ViewTree, ViewGraph:
+	case ViewTree, ViewGraph, ViewSnapshot, ViewTable:
 		return t == Tick || t == Settled || t == Final
-	case ViewSnapshot, ViewCheck, ViewTable:
+	case ViewCheck:
 		return t == Settled || t == Final
 	}
 	return true // an unknown view is reported on its own
@@ -383,7 +399,7 @@ func (p Plan) Explain() []byte {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetIndent("", "  ")
-	// Queries hold > and &: keep them readable.
+	// Selections hold > and &: keep them readable.
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(p); err != nil {
 		// Plan holds only strings, numbers, bools and slices of them.

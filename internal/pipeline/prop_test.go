@@ -11,7 +11,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/proptest"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // These property tests state rules of design/PIPELINE.md and the
@@ -158,7 +158,7 @@ func anyPlanOfChecks(t *rapid.T) aPlanOfChecks {
 		g.checks = append(g.checks, aCheck(plan.Check{
 			Kind:   rapid.SampledFrom([]string{plan.CheckNever, plan.CheckSome}).Draw(t, "check"),
 			Name:   "check " + strconv.Itoa(i+1),
-			Select: query.Format(proptest.AnyQuery(t)),
+			Select: selection.Format(proptest.AnyQuery(t)),
 		}))
 	}
 	return g

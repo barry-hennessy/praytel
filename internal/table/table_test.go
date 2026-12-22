@@ -27,12 +27,12 @@ func forest() *projection.Forest {
 }
 
 func TestTSV(t *testing.T) {
-	v, err := table.New(`span{ span:name = "test" }`, []string{"test.name", "input", "span:duration", "missing"}, false)
+	v, err := table.New(`span(name = "test")`, []string{"attrs.test.name", "attrs.input", "duration", "attrs.missing"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(v.Render(forest(), view.Viewport{}), "\n")
-	want := "test.name\tinput\tspan:duration\tmissing\n" +
+	want := "attrs.test.name\tattrs.input\tduration\tattrs.missing\n" +
 		"TestA x\t2\t20ms\t\n" +
 		"TestB\t3\t1.5s\t"
 	if got != want {
@@ -41,18 +41,18 @@ func TestTSV(t *testing.T) {
 }
 
 func TestNDJSON(t *testing.T) {
-	v, err := table.New(`span{ span:name = "test" }`, []string{"test.name", "input"}, true)
+	v, err := table.New(`span(name = "test")`, []string{"attrs.test.name", "attrs.input"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := v.Render(forest(), view.Viewport{})
-	if len(got) != 2 || got[0] != `{"input":"2","test.name":"TestA\tx"}` {
+	if len(got) != 2 || got[0] != `{"attrs.input":"2","attrs.test.name":"TestA\tx"}` {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestBadColumn(t *testing.T) {
-	if _, err := table.New(`span{}`, []string{"span:nope"}, false); err == nil {
+	if _, err := table.New(`span()`, []string{"span:nope"}, false); err == nil {
 		t.Fatal("bad column accepted")
 	}
 }

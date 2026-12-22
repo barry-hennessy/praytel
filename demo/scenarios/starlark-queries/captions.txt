@@ -1,0 +1,7 @@
+Four orders go through the shop, and one of them fails.
+A search that starts with / is a query: only what it selects stays, in its place.
+Press : to edit the pane. It is a Starlark program, and it can be a table.
+Ctrl-W then n opens a second pane. This one is a check.
+The check fails, and near misses show what was there instead.
+Ctrl-S writes the pane to a file.
+The same check runs without the TUI, and sets the exit code.

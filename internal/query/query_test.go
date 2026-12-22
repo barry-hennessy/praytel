@@ -3,81 +3,18 @@ package query_test
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
-
-func TestParseFormat(t *testing.T) {
-	cases := map[string]string{
-		`span{}`:                       `span{}`,
-		`span{ name = "GET" }`:         `span{ span.name = "GET" }`,
-		`span{span:name="GET"}`:        `span{ span:name = "GET" }`,
-		`span{ span:status = error }`:  `span{ span:status = error }`,
-		`span{ span:status = "error"}`: `span{ span:status = error }`,
-		`log{ log:body *= 'refused' && log:severity >= 17 }`:            `log{ log:body *= "refused" && log:severity >= 17 }`,
-		`span{ a = 1 || b = 2 && c = 3 }`:                               `span{ span.a = 1 || span.b = 2 && span.c = 3 }`,
-		`span{ (a = 1 || b = 2) && c = 3 }`:                             `span{ (span.a = 1 || span.b = 2) && span.c = 3 }`,
-		`span{ !exists(resource.service.name) }`:                        `span{ !exists(resource.service.name) }`,
-		`span{ x = 1.5 } > span{ y = true }`:                            `span{ span.x = 1.5 } > span{ span.y = true }`,
-		`span{a=1} >> span{b=2} > span{c=3}`:                            `span{ span.a = 1 } >> span{ span.b = 2 } > span{ span.c = 3 }`,
-		`span{a=1} >> (span{b=2} > span{c=3})`:                          `span{ span.a = 1 } >> (span{ span.b = 2 } > span{ span.c = 3 })`,
-		`span{a=1} && log{} || span{b=2}`:                               `span{ span.a = 1 } && log{} || span{ span.b = 2 }`,
-		`span{a=1} && (log{} || span{b=2})`:                             `span{ span.a = 1 } && (log{} || span{ span.b = 2 })`,
-		`!span{a=1} & span{} > span{}`:                                  `!span{ span.a = 1 } & span{} > span{}`,
-		`!(span{a=1} & span{})`:                                         `!(span{ span.a = 1 } & span{})`,
-		`span{ span:name =~ "GET .*" && span.http.status_code != 500 }`: `span{ span:name =~ "GET .*" && span.http.status_code != 500 }`,
-	}
-	for in, want := range cases {
-		e, err := query.Parse(in)
-		if err != nil {
-			t.Fatalf("%s: %v", in, err)
-		}
-		got := query.Format(e)
-		if got != want {
-			t.Fatalf("%s\n got %s\nwant %s", in, got, want)
-		}
-		again, err := query.Parse(got)
-		if err != nil || query.Format(again) != got {
-			t.Fatalf("%s does not round-trip: %v", got, err)
-		}
-	}
-}
-
-func TestParseErrors(t *testing.T) {
-	cases := map[string]string{
-		``:                             "want span{…}",
-		`span`:                         `want "{"`,
-		`span{ a = }`:                  "want a value",
-		`span{ a ? 1 }`:                `unexpected '?'`,
-		`span{ a = 1 } extra`:          `unexpected "extra"`,
-		`span{ "x" = 1 }`:              "want a field",
-		`span{ a = "unterminated }`:    "unterminated string",
-		`span{ span:nope = 1 }`:        "unknown field span:nope",
-		`span{ log:body = "x" }`:       "a span has no log field",
-		`log{ resource.x = 1 }`:        "a log has no resource field",
-		`span{ span:status = broken }`: "span:status is one of",
-		`span{ span:status > ok }`:     "compares only with = and !=",
-		`span{ a = bareword }`:         "quote it",
-		`span{ a =~ "(" }`:             "missing closing )",
-		`span{ a =~ 1 }`:               "needs a string pattern",
-		`log{ log:severity = "high" }`: "is a number",
-		`span{ a > true }`:             "cannot order a bool",
-		`span{ a = 1 } > `:             "the end",
-	}
-	for in, want := range cases {
-		_, err := query.Parse(in)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("%q: error %v, want it to contain %q", in, err, want)
-		}
-	}
-	if _, err := query.Parse(`span{ a = 1 } x`); err == nil || !strings.Contains(err.Error(), "query:15:") {
-		t.Fatalf("no column: %v", err)
-	}
-}
 
 func attr(k string, v domain.Value) domain.Attr { return domain.Attr{Key: k, Value: v} }
 
@@ -121,54 +58,70 @@ func spans(r query.Result) string {
 
 func TestEval(t *testing.T) {
 	tr := tree()
-	cases := map[string]string{
-		`span{}`:                                                           "cache checkout db front health",
-		`span{ span:name = "checkout" }`:                                   "checkout",
-		`span{ span:component = "frontend" }`:                              "front health",
-		`span{ resource.service.name = "checkout" }`:                       "checkout",
-		`span{ span:kind = server }`:                                       "front",
-		`span{ span:status = error }`:                                      "db",
-		`span{ db.statement =~ "DROP.*" }`:                                 "db",
-		`span{ db.statement =~ "DROP" }`:                                   "", // anchored
-		`span{ db.statement *= "TABLE" }`:                                  "db",
-		`span{ http.status_code = 500 }`:                                   "front",
-		`span{ http.status_code = "500" }`:                                 "", // no conversion
-		`span{ http.status_code >= 400 }`:                                  "front",
-		`span{ rows > 2 }`:                                                 "db",
-		`span{ rows != 1 }`:                                                "db",
-		`span{ missing != 1 }`:                                             "",
-		`span{ !exists(missing) }`:                                         "cache checkout db front health",
-		`span{ exists(rows) }`:                                             "db",
-		`span{ span:parent_id = "db" }`:                                    "cache",
-		`span{ trace:id = "t" } & span{ span:name = "get" }`:               "cache",
-		`log{ log:body = "retrying" }`:                                     "checkout",
-		`log{ log:source = stdout }`:                                       "health",
-		`log{ log:severity >= 13 }`:                                        "checkout",
-		`span{ span:component = "frontend" } > span{}`:                     "checkout health",
-		`span{ span:component = "frontend" } >> span{}`:                    "cache checkout db health",
-		`span{ span:name = "checkout" } > span{ span:name = "get" }`:       "",
-		`span{ span:name = "checkout" } >> span{ span:name = "get" }`:      "cache",
-		`log{ log:body = "retrying" } >> span{ span:status = error }`:      "db",
-		`span{ span:status = error } && log{ log:body = "ok" }`:            "db health",
-		`span{ span:status = error } && log{ log:body = "nope" }`:          "",
-		`span{ span:name = "get" } || span{ span:name = "health" }`:        "cache health",
-		`!span{ span:component = "frontend" }`:                             "cache checkout db",
-		`span{ span:component = "frontend" } & span{ span:kind = server }`: "front",
-	}
-	for q, want := range cases {
-		e, err := query.Parse(q)
-		if err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-		if got := spans(query.Eval(e, tr)); got != want {
-			t.Fatalf("%s: got %q, want %q", q, got, want)
+	for _, c := range []struct{ query, want string }{
+		{`span()`, "cache checkout db front health"},
+		{`span(name = "checkout")`, "checkout"},
+		{`span(component = "frontend")`, "front health"},
+		{`span(service = "checkout")`, "checkout"},
+		{`span(kind = "server")`, "front"},
+		{`span(status = "error")`, "db"},
+		{`span(attrs = {"db.statement": match("DROP.*")})`, "db"},
+		{`span(attrs = {"db.statement": match("DROP")})`, ""}, // anchored
+		{`span(attrs = {"db.statement": contains("TABLE")})`, "db"},
+		{`span(attrs = {"http.status_code": 500})`, "front"},
+		{`span(attrs = {"http.status_code": "500"})`, ""}, // no conversion
+		{`span(attrs = {"http.status_code": ge(400)})`, "front"},
+		{`span(attrs = {"rows": gt(2)})`, "db"},
+		{`span(attrs = {"rows": exists() & ~eq(1)})`, "db"},
+		{`span(attrs = {"missing": exists() & ~eq(1)})`, ""},
+		{`span(attrs = {"missing": ~eq(1)})`, "cache checkout db front health"},
+		{`span(attrs = {"missing": ~exists()})`, "cache checkout db front health"},
+		{`span(attrs = {"rows": exists()})`, "db"},
+		{`span().child_of(span(name = "query"))`, "cache"},
+		{`span(trace_id = "t") & span(name = "get")`, "cache"},
+		{`log(body = "retrying")`, "checkout"},
+		{`log(source = "stdout")`, "health"},
+		{`log(severity = ge(13))`, "checkout"},
+		{`span().child_of(span(component = "frontend"))`, "checkout health"},
+		{`span(component = "frontend") >> span()`, "cache checkout db health"},
+		{`span(name = "get").child_of(span(name = "checkout"))`, ""},
+		{`span(name = "checkout") >> span(name = "get")`, "cache"},
+		{`log(body = "retrying") >> span(status = "error")`, "db"},
+		{`both(span(status = "error"), log(body = "ok"))`, "db health"},
+		{`both(span(status = "error"), log(body = "nope"))`, ""},
+		{`span(name = "get") | span(name = "health")`, "cache health"},
+		{`span() << span(name = "query")`, "checkout front"},
+		{`span(component = "frontend") << span(status = "error")`, "front"},
+		{`span() << log(body = "retrying")`, "front"},
+		{`log() << span(status = "error")`, "checkout"},
+		{`within(span(name = "query"))`, "cache db"},
+		{`within(log(body = "retrying"))`, "cache checkout db"},
+		{`path(span(name = "query"))`, "cache checkout db front"},
+		{`between(span(name = "checkout"), span(name = "query"))`, "checkout db"},
+		{`between(span(name = "checkout"), span(name = "health"))`, ""},
+		{`between(span(name = "query"), span(name = "query"))`, "db"},
+		{`~span(component = "frontend")`, "cache checkout db"},
+		{`span(component = "frontend") & span(kind = "server")`, "front"},
+	} {
+		if got := spans(query.Eval(build(t, c.query), tr)); got != c.want {
+			t.Fatalf("%s: got %q, want %q", c.query, got, c.want)
 		}
 	}
 }
 
+// build is the tree of builder calls, as a script makes it.
+func build(t *testing.T, calls string) query.Expr {
+	t.Helper()
+	v, err := starlark.EvalOptions(&syntax.FileOptions{}, &starlark.Thread{}, "query", calls, selection.NewEnv().Builtins())
+	if err != nil {
+		t.Fatalf("%s: %v", calls, err)
+	}
+	return v.(selection.Selection).Expr
+}
+
 func TestEvalLogsEvidence(t *testing.T) {
 	tr := tree()
-	e, _ := query.Parse(`span{ span:component = "frontend" } >> log{ log:body = "retrying" }`)
+	e := build(t, `span(component = "frontend") >> log(body = "retrying")`)
 	r := query.Eval(e, tr)
 	if !r.Logs["retry"] || r.Logs["ok"] || spans(r) != "checkout" {
 		t.Fatalf("result %+v", r)
@@ -177,8 +130,8 @@ func TestEvalLogsEvidence(t *testing.T) {
 
 func TestPath(t *testing.T) {
 	tr := tree()
-	e, _ := query.Parse(`span{ span:name = "checkout" }`)
-	keep := tr.Path(query.Eval(e, tr))
+	e := build(t, `span(name = "checkout")`)
+	keep := query.Eval(query.Path{X: e}, tr).Spans
 	if got := strings.Join(slices.Sorted(maps.Keys(keep)), " "); got != "cache checkout db front" {
 		t.Fatalf("path %q", got)
 	}
@@ -186,20 +139,17 @@ func TestPath(t *testing.T) {
 
 func TestRecordLocal(t *testing.T) {
 	cases := map[string]bool{
-		`span{ a = 1 }`:                  true,
-		`span{ a = 1 } & !span{ b = 2 }`: true,
-		`log{} || log{ x = 1 }`:          true,
-		`span{} || log{}`:                false,
-		`span{} && span{}`:               false,
-		`span{} > span{}`:                false,
-		`span{} >> log{}`:                false,
+		`span(attrs = {"a": 1})`:                           true,
+		`span(attrs = {"a": 1}) & ~span(attrs = {"b": 2})`: true,
+		`log() | log(attrs = {"x": 1})`:                    true,
+		`span() | log()`:                                   false,
+		`both(span(), span())`:                             false,
+		`span().child_of(span())`:                          false,
+		`span() >> log()`:                                  false,
+		`count(log(), at_least = 1)`:                       false,
 	}
 	for q, want := range cases {
-		e, err := query.Parse(q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, got := query.RecordLocal(e); got != want {
+		if _, got := query.RecordLocal(build(t, q)); got != want {
 			t.Fatalf("%s: RecordLocal = %v", q, got)
 		}
 	}
@@ -226,10 +176,7 @@ func TestGlobRegexp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := query.Parse(`span{ span:name =~ ` + quote(re) + ` }`)
-		if err != nil {
-			t.Fatalf("%s -> %s: %v", c.glob, re, err)
-		}
+		e := build(t, "span(name = match("+strconv.Quote(re)+"))")
 		sp := &projection.Span{Name: c.name}
 		if got := query.Matches(e, sp); got != c.want {
 			t.Fatalf("glob %q (regexp %q) on %q = %v", c.glob, re, c.name, got)
@@ -238,33 +185,4 @@ func TestGlobRegexp(t *testing.T) {
 	if _, err := query.GlobRegexp("["); err == nil {
 		t.Fatal("bad glob accepted")
 	}
-}
-
-func quote(s string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
-}
-
-func FuzzParse(f *testing.F) {
-	for _, s := range []string{
-		`span{}`, `span{ a = 1 } >> log{ log:body *= "x" }`, `!(span{a=1} & span{b="2"}) || log{}`,
-		`span{ (a = 1 || b = 2) && !exists(c) }`, `span{ x =~ "a|b" } > span{ y = 1.5e3 }`,
-		`span{ input = $x } >> span{ output = ($x + 1) * 2 - $y / 3 }`, `count(log{}) >= 2 ~> span{}`,
-		`span{ span:duration > 1h2m3.5s && trace:duration < 200µs }`,
-	} {
-		f.Add(s)
-	}
-	f.Fuzz(func(t *testing.T, src string) {
-		e, err := query.Parse(src)
-		if err != nil {
-			return
-		}
-		text := query.Format(e)
-		again, err := query.Parse(text)
-		if err != nil {
-			t.Fatalf("%q formats as %q, which does not parse: %v", src, text, err)
-		}
-		if query.Format(again) != text {
-			t.Fatalf("%q: format is not stable: %q then %q", src, text, query.Format(again))
-		}
-	})
 }

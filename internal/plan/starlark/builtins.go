@@ -3,6 +3,7 @@ package starlark
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -10,18 +11,18 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/barry-hennessy/praytel/internal/plan"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // part is an output or a piece of one. The | operator joins parts; an
 // output has stages, exactly one view, one trigger and one sink.
 type part struct {
+	env    *selection.Env
 	stages []plan.Stage
 	view   *plan.View
 	emit   plan.Trigger
 	sink   *plan.Sink
 	exit   bool
-	desc   []string
 }
 
 var (
@@ -29,17 +30,32 @@ var (
 	_ sl.HasBinary = (*part)(nil)
 )
 
-func (p *part) String() string        { return strings.Join(p.desc, " | ") }
+// String is the text that makes the part.
+func (p *part) String() string {
+	return formatParts(p.stages, p.view, p.emit, p.sink, p.exit)
+}
+
 func (p *part) Type() string          { return "output" }
 func (p *part) Freeze()               {}
-func (p *part) Truth() sl.Bool        { return sl.True }
 func (p *part) Hash() (uint32, error) { return 0, errors.New("unhashable: output") }
+
+// Truth is asked by and, or, not and if, which do not work on an output.
+func (p *part) Truth() sl.Bool {
+	p.env.UsedAsBool("output", p.String())
+	return sl.True
+}
 
 // Binary joins two parts with |.
 func (p *part) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, error) {
-	q, ok := y.(*part)
-	if op != syntax.PIPE || !ok {
+	if op != syntax.PIPE {
 		return nil, nil // not handled
+	}
+	if _, ok := y.(selection.Selection); ok {
+		return nil, errors.New("a selection is not part of an output: use where(selection)")
+	}
+	q, ok := y.(*part)
+	if !ok {
+		return nil, nil
 	}
 	a, b := p, q
 	if side == sl.Right {
@@ -50,9 +66,9 @@ func (p *part) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, erro
 
 func join(a, b *part) (*part, error) {
 	out := &part{
+		env:    a.env,
 		stages: slices.Concat(a.stages, b.stages),
 		exit:   a.exit || b.exit,
-		desc:   slices.Concat(a.desc, b.desc),
 	}
 	var err error
 	if out.view, err = one("view", a.view, b.view); err != nil {
@@ -111,64 +127,70 @@ func (p *part) output() (plan.Output, error) {
 	return o, nil
 }
 
-var predeclared = sl.StringDict{
-	// Views.
-	"stream":   builtin("stream", viewFn(plan.ViewStream)),
-	"tree":     builtin("tree", viewFn(plan.ViewTree)),
-	"graph":    builtin("graph", viewFn(plan.ViewGraph)),
-	"snapshot": builtin("snapshot", snapshotFn),
-	"table":    builtin("table", tableFn),
+// builtins are what a script sees: the builders and matchers of
+// internal/selection, and the parts of outputs and the checks.
+func (c *compiler) builtins() sl.StringDict {
+	out := c.env.Builtins()
+	maps.Copy(out, sl.StringDict{
+		// Views.
+		"stream":   c.builtin("stream", viewFn(plan.ViewStream)),
+		"tree":     c.builtin("tree", viewFn(plan.ViewTree)),
+		"graph":    c.builtin("graph", viewFn(plan.ViewGraph)),
+		"snapshot": c.builtin("snapshot", snapshotFn),
+		"table":    c.builtin("table", c.tableFn),
 
-	// Stages.
-	"attrs":    builtin("attrs", attrsFn),
-	"no_attrs": builtin("no_attrs", noAttrsFn),
-	"where":    builtin("where", whereFn),
+		// Stages.
+		"attrs":    c.builtin("attrs", attrsFn),
+		"no_attrs": c.builtin("no_attrs", noAttrsFn),
+		"where":    c.builtin("where", c.whereFn),
 
-	// Selections.
-	"span":         builtin("span", selectorFn(query.KindSpan, spanFields)),
-	"log":          builtin("log", selectorFn(query.KindLog, logFields)),
-	"match":        builtin("match", matchFn),
-	"glob":         builtin("glob", globFn),
-	"contains":     builtin("contains", containsFn),
-	"longer_than":  builtin("longer_than", durationFn(query.Gt)),
-	"shorter_than": builtin("shorter_than", durationFn(query.Lt)),
-	"var":          builtin("var", varFn),
+		// Triggers.
+		"each":    &part{env: c.env, emit: plan.Each},
+		"tick":    &part{env: c.env, emit: plan.Tick},
+		"settled": &part{env: c.env, emit: plan.Settled},
+		"final":   &part{env: c.env, emit: plan.Final},
 
-	// Triggers.
-	"each":    &part{emit: plan.Each, desc: []string{"each"}},
-	"tick":    &part{emit: plan.Tick, desc: []string{"tick"}},
-	"settled": &part{emit: plan.Settled, desc: []string{"settled"}},
-	"final":   &part{emit: plan.Final, desc: []string{"final"}},
+		// Sinks.
+		"stdout": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStdout}},
+		"stderr": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStderr}},
+		"file":   c.builtin("file", fileFn),
+		"pane":   c.builtin("pane", paneFn),
+		"exit":   &part{env: c.env, exit: true},
 
-	// Sinks.
-	"stdout": &part{sink: &plan.Sink{Kind: plan.SinkStdout}, desc: []string{"stdout"}},
-	"stderr": &part{sink: &plan.Sink{Kind: plan.SinkStderr}, desc: []string{"stderr"}},
-	"file":   builtin("file", fileFn),
-	"pane":   builtin("pane", paneFn),
-	"exit":   &part{exit: true, desc: []string{"exit"}},
+		// Statements.
+		"output": c.builtin("output", outputFn),
 
-	// Statements.
-	"output": builtin("output", outputFn),
-
-	// Checks.
-	"never":    builtin("never", neverSomeFn(plan.CheckNever)),
-	"some":     builtin("some", neverSomeFn(plan.CheckSome)),
-	"every":    builtin("every", everyFn),
-	"at_least": builtin("at_least", countFn("at_least")),
-	"at_most":  builtin("at_most", countFn("at_most")),
-	"exactly":  builtin("exactly", countFn("exactly")),
+		// Checks.
+		"never":    c.builtin("never", c.neverSomeFn(plan.CheckNever)),
+		"some":     c.builtin("some", c.neverSomeFn(plan.CheckSome)),
+		"every":    c.builtin("every", c.everyFn),
+		"at_least": c.builtin("at_least", c.countFn("at_least")),
+		"at_most":  c.builtin("at_most", c.countFn("at_most")),
+		"exactly":  c.builtin("exactly", c.countFn("exactly")),
+		"always":   c.builtin("always", c.alwaysFn),
+	})
+	return out
 }
 
 type builtinFn func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error)
 
-func builtin(name string, fn builtinFn) *sl.Builtin { return sl.NewBuiltin(name, fn) }
+// builtin is fn, whose parts of outputs belong to this run.
+func (c *compiler) builtin(name string, fn builtinFn) *sl.Builtin {
+	return sl.NewBuiltin(name, func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+		v, err := fn(th, b, args, kwargs)
+		if p, ok := v.(*part); ok {
+			p.env = c.env
+		}
+		return v, err
+	})
+}
 
 func viewFn(kind string) builtinFn {
 	return func(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 		if err := sl.UnpackArgs(b.Name(), args, kwargs); err != nil {
 			return nil, err
 		}
-		return &part{view: &plan.View{Kind: kind}, desc: []string{kind + "()"}}, nil
+		return &part{view: &plan.View{Kind: kind}}, nil
 	}
 }
 
@@ -201,7 +223,6 @@ func snapshotFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (
 	}
 	return &part{
 		view: &plan.View{Kind: plan.ViewSnapshot, Sections: sections, Logs: logs},
-		desc: []string{fmt.Sprintf("snapshot(%s)", strings.Join(sections, ", "))},
 	}, nil
 }
 
@@ -210,14 +231,14 @@ func attrsFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "globs?", &globs); err != nil {
 		return nil, err
 	}
-	return &part{stages: []plan.Stage{{Kind: plan.StageAttrs, Globs: globs}}, desc: []string{fmt.Sprintf("attrs(%q)", globs)}}, nil
+	return &part{stages: []plan.Stage{{Kind: plan.StageAttrs, Globs: globs}}}, nil
 }
 
 func noAttrsFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 	if err := sl.UnpackArgs(b.Name(), args, kwargs); err != nil {
 		return nil, err
 	}
-	return &part{stages: []plan.Stage{{Kind: plan.StageNoAttrs}}, desc: []string{"no_attrs()"}}, nil
+	return &part{stages: []plan.Stage{{Kind: plan.StageNoAttrs}}}, nil
 }
 
 func fileFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
@@ -225,7 +246,7 @@ func fileFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.V
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "path", &p); err != nil {
 		return nil, err
 	}
-	return &part{sink: &plan.Sink{Kind: plan.SinkFile, Path: p}, desc: []string{fmt.Sprintf("file(%q)", p)}}, nil
+	return &part{sink: &plan.Sink{Kind: plan.SinkFile, Path: p}}, nil
 }
 
 func paneFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
@@ -233,7 +254,7 @@ func paneFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.V
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "name", &name); err != nil {
 		return nil, err
 	}
-	return &part{sink: &plan.Sink{Kind: plan.SinkTUI, Pane: name}, desc: []string{fmt.Sprintf("pane(%q)", name)}}, nil
+	return &part{sink: &plan.Sink{Kind: plan.SinkTUI, Pane: name}}, nil
 }
 
 // output(*outputs) declares outputs from a script with statements.
@@ -242,6 +263,9 @@ func outputFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (s
 		return nil, fmt.Errorf("%s: takes no keyword arguments", b.Name())
 	}
 	c, ok := th.Local(collectorKey).(*compiler)
+	if ok && c.pane {
+		return nil, errors.New("output(...) is for files: a pane shows one output, the value of the last line without output(...)")
+	}
 	if !ok {
 		return nil, fmt.Errorf("%s: a module cannot declare outputs while it loads", b.Name())
 	}

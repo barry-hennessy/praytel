@@ -10,6 +10,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // These property tests state rules of design/PIPELINE.md about plans, and
@@ -42,7 +43,7 @@ type streamOf struct {
 }
 
 func theStreamWhere(q query.Expr) streamOf {
-	where := plan.Stage{Kind: plan.StageWhere, Query: query.Format(q)}
+	where := plan.Stage{Kind: plan.StageWhere, Query: selection.Format(q)}
 	return streamOf{query: q, plan: plan.Plan{Outputs: []plan.Output{proptest.TheStream(where)}}}
 }
 
@@ -65,7 +66,7 @@ func TestPropTheStreamRefusesAStructuralQuery(t *testing.T) {
 		err := stream.plan.Validate()
 
 		if err == nil {
-			t.Fatalf("the stream took the structural query %s", query.Format(stream.query))
+			t.Fatalf("the stream took the structural query %s", selection.Format(stream.query))
 		}
 	})
 }
@@ -78,7 +79,7 @@ func TestPropTheStreamTakesAQueryOneLogDecides(t *testing.T) {
 		err := stream.plan.Validate()
 
 		if err != nil {
-			t.Fatalf("the stream refused %s: %v", query.Format(stream.query), err)
+			t.Fatalf("the stream refused %s: %v", selection.Format(stream.query), err)
 		}
 	})
 }

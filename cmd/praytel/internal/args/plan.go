@@ -10,11 +10,24 @@ import (
 // Plan is the plan the flags make: the Starlark of --execute, or the mode
 // flags, which are shorthand for plans. See design/PIPELINE.md.
 func (c Config) Plan() (plan.Plan, error) {
-	if len(c.Execute) > 0 {
-		return starlark.Compile(c.Execute, ".", os.Stderr)
+	if c.Execute != "" {
+		p, err := starlark.Compile(c.Execute, ".", os.Stderr)
+		if err == nil && c.TUI && !p.HasSink(plan.SinkTUI) {
+			p.Outputs = append(defaultPanes(), p.Outputs...)
+			err = p.Validate()
+		}
+		return p, err
 	}
 	p := c.flagPlan()
 	return p, p.Validate()
+}
+
+// defaultPanes are the panes of --tui, also if --execute declares none.
+func defaultPanes() []plan.Output {
+	pane := func(view string) plan.Output {
+		return starlark.PaneOutput(view, plan.Output{View: plan.View{Kind: view}})
+	}
+	return []plan.Output{pane(plan.ViewTree), pane(plan.ViewGraph)}
 }
 
 func (c Config) flagPlan() plan.Plan {
@@ -22,15 +35,7 @@ func (c Config) flagPlan() plan.Plan {
 	case c.Snapshot:
 		return plan.Plan{Outputs: []plan.Output{c.snapshotOutput()}}
 	case c.TUI:
-		pane := func(view string) plan.Output {
-			return plan.Output{
-				Name: view,
-				View: plan.View{Kind: view},
-				Emit: plan.Tick,
-				Sink: plan.Sink{Kind: plan.SinkTUI, Pane: view},
-			}
-		}
-		return plan.Plan{Outputs: []plan.Output{pane(plan.ViewTree), pane(plan.ViewGraph)}}
+		return plan.Plan{Outputs: defaultPanes()}
 	default:
 		return plan.Plan{Outputs: []plan.Output{{
 			Name: "stream",

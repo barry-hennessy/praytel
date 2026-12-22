@@ -117,7 +117,7 @@ func Compile(p plan.Plan, deps Deps) (*Driver, error) {
 	}
 	for i, o := range p.Outputs {
 		if o.Sink.Kind == plan.SinkTUI {
-			pane, err := compilePane(o)
+			pane, err := tui.NewPane(o)
 			if err != nil {
 				return nil, fmt.Errorf("output %d: %w", i+1, err)
 			}
@@ -202,29 +202,6 @@ func (d *Driver) compile(o plan.Output, deps Deps) (*output, error) {
 		emitted:  map[string]int{},
 		exit:     o.Sink.Exit || o.View.Kind == plan.ViewCheck,
 	}, nil
-}
-
-func compilePane(o plan.Output) (tui.Pane, error) {
-	stages, err := stage.BuildAll(o.Stages)
-	if err != nil {
-		return tui.Pane{}, err
-	}
-	var kind string
-	switch o.View.Kind {
-	case plan.ViewTree:
-		kind = tui.PaneTree
-	case plan.ViewGraph:
-		kind = tui.PaneGraph
-	case plan.ViewStream:
-		kind = tui.PaneStream
-	default:
-		return tui.Pane{}, fmt.Errorf("view %q cannot be a TUI pane", o.View.Kind)
-	}
-	name := o.Sink.Pane
-	if name == "" {
-		name = o.View.Kind
-	}
-	return tui.Pane{Name: name, Kind: kind, Stages: stages}, nil
 }
 
 // Panes are the plan's TUI panes, in order; none if the plan has no TUI.

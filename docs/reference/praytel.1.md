@@ -31,7 +31,7 @@ trace/span tree instead.
 | `--snapshot="tree graph"` | off | Print one deterministic plain-text snapshot of the trace tree and/or component graph (see [Snapshots](#snapshots)). No default: give at least one view, with `=`. Cannot be combined with `--tui`. |
 | `--snapshot-attrs="GLOBS"` | none | Span attributes to show in a snapshot: whitespace-separated key globs, `-` excludes (excludes win). Bare `--snapshot-attrs` shows all; `"-c"` shows all but `c`. Always give a selection with `=`. |
 | `--snapshot-logs` | off | Include log lines (and captured stdout/stderr) in a snapshot. |
-| `-e`, `--execute=CODE\|FILE.star` | none | Declare the outputs in Starlark instead (see [Plans](#plans)). Repeatable; a value ending in `.star` is a file. Cannot be combined with `--tui` or `--snapshot`. |
+| `-e`, `--execute=CODE\|FILE.star` | none | Declare the outputs in Starlark instead (see [Plans](#plans)). A value ending in `.star` is a file. Given once. Cannot be combined with `--snapshot`. With `--tui`, adds the default panes if the code declares none. |
 | `--print-plan` | off | Print the plan the other flags make, as JSON, and exit. Needs no command. |
 | `--format=text\|ndjson` | `text` | How [checks](#checks) and tables report. |
 
@@ -77,11 +77,16 @@ what it selects, in place, and the footer shows a query that does not parse.
 
 | Key | Action |
 |---|---|
-| any character | Insert into the search at the cursor. |
+| `:` | With an empty search, edit the [program of the pane](#pane-programs). |
+| any other character | Insert into the search at the cursor. |
 | Backspace | Delete the character before the cursor. |
 | Esc | Clear the search. |
 | Tab | Switch between searching traces and searching log bodies. |
 | Ctrl-G | Show the next pane: with `--tui`, switch between the tree view and the call graph view. |
+| Ctrl-W, then `n` | Open a new pane after this one, with a copy of its program, and edit it. |
+| Ctrl-W, then `c` | Close this pane. If its program changed and is not in a file, choose to write it, lose it or keep the pane. The last pane cannot be closed. |
+| Ctrl-W, then `w` / `p` | Go to the next / previous pane. |
+| Ctrl-S | [Write the program](#writing-a-pane-to-a-file) of this pane to a file. |
 | ↑ / ↓ (or Ctrl-K / Ctrl-J) | Scroll one line. |
 | PgUp / PgDn | Scroll one page. |
 | ← / → (or Ctrl-B / Ctrl-F) | Move the cursor in the search; with no search, scroll horizontally. |
@@ -90,6 +95,62 @@ what it selects, in place, and the footer shows a query that does not parse.
 | Ctrl-C, Ctrl-Q | Quit. |
 
 The TUI stays open after the child exits, until you quit.
+
+### Pane programs
+
+Each pane shows the result of a Starlark program: stages and a view, or
+checks. `:` opens that program. When it runs, the pane shows its result over
+everything the run has sent so far, and goes on from there.
+
+```python
+bad = span(status = "error")
+where(path(bad)) | tree()
+```
+
+The value of the last line is what the pane shows. The builtins are those of
+[plans](#plans), with these differences:
+
+- The pane gives the trigger and the sink, so leave out `output(...)`, `tick`
+  and `pane(...)`.
+- A program makes one view (`tree()`, `graph()`, `stream()`, `snapshot(...)`
+  or `table(...)`) or one or more checks, not both.
+- Each pane has its own names. A search with `/` can use the names of the pane
+  on show.
+
+A pane of checks judges a trace when it settles (see `--settle-after`) and
+again if the trace changes. Until the run ends a check can fail, but it cannot
+pass: it is `INCOMPLETE`. A search does not filter a pane of checks or a
+stream.
+
+| Key in the editor | Action |
+|---|---|
+| Enter | Run the program. If a bracket is open or a block starts, add a line. |
+| Alt-Enter, Ctrl-J | Add a line. |
+| Tab | Complete the word: a builtin, a name of the program or, in a string, an attribute key that the run sent. |
+| Ctrl-S | Write the program to a file; it runs first. |
+| Esc | Close the editor. The pane keeps the last program that ran. |
+
+An error shows in the footer with its line and column, and the pane keeps the
+last program that ran.
+
+### Writing a pane to a file
+
+Ctrl-S asks for a name: `w calls.star`. The file does what the pane does:
+
+| Pane | The file | Run it with |
+|---|---|---|
+| A view | The program, with its last expression in `output(... \| tick \| pane("NAME"))` | `praytel --tui -e calls.star -- COMMAND` |
+| Checks | The program as it is | `praytel -e checks.star -- COMMAND` |
+
+`w` leaves a file alone that this pane did not write; `w!` replaces it. The
+name must end in `.star`.
+
+A program with a value that the next run does not have is not written, and the
+message names the value: a trace ID, a span ID or another UUID, a timestamp
+(also as a Unix time from 2020 to 2035), or any value of `trace_id` or of an
+attribute such as `process.pid`, `thread.id`, `service.instance.id`,
+`container.id`, `k8s.pod.name` or `network.peer.port`. `exists()` and `var()`
+work on those attributes.
 
 ## Snapshots
 
@@ -140,14 +201,24 @@ one trigger and one sink. The mode flags are shorthand for plans;
 joining the parts of an output with `|`:
 
 ```sh
-praytel -e 'snapshot("tree") | final | file("tree.txt") | exit' \
-        -e 'stream() | each | stdout' -- go test -count=1 .
+praytel -e '[ snapshot("tree") | final | file("tree.txt") | exit,
+              stream() | each | stdout ]' -- go test -count=1 .
 ```
+
+`-e` is given once, but a plan can hold more than one output: give a **list** of
+outputs (above), or a script that calls `output(...)` several times. praytel
+runs the command once and feeds that one run's spans and logs to all of the
+outputs together; they are not separate runs. The example above runs `go test`
+once and produces both the file snapshot and the stdout stream from it.
 
 A snippet is an expression (an output, or a list of outputs) or statements
 that call `output(...)`. A `.star` file is statements, and may `load()` other
 `.star` files below the current directory. Scripts run once, before the child
 starts; they cannot read files, the time or random values.
+
+A global name is assigned once: `x = 1` and later `x = 2` (or `x += 1`) at the
+top level is an error. The variable of a top-level loop is a global name too, so
+two top-level loops need two names. In a function, names can be assigned again.
 
 | Part | Builtins |
 |---|---|
@@ -179,78 +250,130 @@ praytel -e 'attrs("test.name") | snapshot("tree") | final | file("testdata/{test
   -- go test -count=1 .
 ```
 
+A plan may have more than one `exit` sink. If the child succeeded, praytel
+exits with the highest code from its sinks and checks: `4` if a check fails,
+`3` if an output is incomplete, and `0` if not. A failed child's code still
+wins.
+
+More than one output may sink to the same stream. If two outputs both write to
+`stdout` (or both to `stderr`), their lines interleave in arrival order; this is
+allowed, not an error. The per-trace `# trace …` header tells traces apart, not
+which output wrote a line, so send outputs to separate files or panes — or one
+to `stdout` and the other to `stderr` — when you need them kept apart.
+
 The mode flags as `-e`:
 
 | Flags | `-e` |
 |---|---|
 | (none) | `stream() \| each \| stdout` |
-| `--tui` | `tree() \| tick \| pane("tree")` and `graph() \| tick \| pane("graph")` |
+| `--tui` | `[tree() \| tick \| pane("tree"), graph() \| tick \| pane("graph")]` |
 | `--snapshot=tree` | `no_attrs() \| snapshot("tree") \| final \| stdout \| exit` |
 | `--snapshot="tree graph" --snapshot-attrs="G" --snapshot-logs` | `attrs("G") \| snapshot("tree", "graph", logs=True) \| final \| stdout \| exit` |
 
 Outputs with `pane("NAME")` are the TUI's panes, in order: `tree()`,
-`graph()` or `stream()` with `tick`, and any stages. Ctrl-G moves to the next
+`graph()`, `stream()`, `snapshot()` or `table()` with `tick`, and any stages. Ctrl-G moves to the next
 pane. Other outputs can run beside the TUI, but only to files, since the TUI
 owns the terminal:
 
 ```sh
-praytel -e 'tree() | tick | pane("calls")' \
-        -e 'stream() | tick | pane("logs")' \
-        -e 'snapshot("tree") | final | file("trace.txt")' -- ./server
+praytel -e '[ tree()   | tick  | pane("calls"),
+              stream() | tick  | pane("logs"),
+              snapshot("tree") | final | file("trace.txt") ]' -- ./server
 ```
 
 ## Queries
 
-A query selects spans and logs within one trace at a time:
+A query selects spans and logs within one trace at a time. It is Starlark,
+made with two builders and joined with operators:
 
-```text
-span{ resource.service.name = "checkout" && span:status = error }
-log{ log:body *= "connection refused" && log:severity >= 17 }
-span{ span:component = "frontend" } >> span{ span:status = error }
+```python
+span(service = "checkout", status = "error")
+log(body = contains("connection refused"), severity = ge(17))
+span(component = "frontend") >> span(status = "error")
 ```
 
-Inside `{}`, conditions on one record join with `&&`, `||`, `!` and
-parentheses. Fields are `span:name`, `span:status` (`unset`, `ok`,
-`error`), `span:kind` (`server`, `client`, …), `span:component`, `span:id`,
-`span:parent_id`, `trace:id`, `log:body`, `log:source` (`stdout`, `stderr`,
-`otlp`), `log:severity`, `log:severity_text`; and attributes as `span.KEY`,
-`log.KEY`, `resource.KEY` or a bare `KEY` of the record. Comparisons are
-`=`, `!=`, `<`, `<=`, `>`, `>=`, `=~` / `!~` (anchored regular
-expressions) and `*=` (contains). Types do not convert: `500` is not
-`"500"`. `exists(FIELD)` tests for a field.
+Every condition of one builder holds on the same record:
 
-Between selections: `A && B` (the trace has both), `A || B` (either),
-`A & B` (items in both), `!A` (spans not in A), `A > B` (B whose parent is
-in A), `A >> B` (B below A) and `A ~> B` (B with an earlier sibling in A).
-`count(A) >= N` keeps the items of `A` only if the trace has that many
-(`=`, `!=`, `<`, `<=`, `>`, `>=`).
+| Builder | Keywords |
+|---|---|
+| `span(...)` | `name`, `service`, `component`, `kind`, `status`, `duration`, `trace_id`, `attrs = {...}`, `resource = {...}` |
+| `log(...)` | `body`, `source`, `severity`, `severity_text`, `trace_id`, `attrs = {...}` |
 
-`span:duration` and `trace:duration` compare with durations: `200ms`,
-`1.5s`, `1h30m`. A variable `$x` binds to the value it first meets on the
-left of `>`, `>>` or `~>`, once per span there, and the right side can use
-it in arithmetic (`+ - * /`). Only `field = $x` in a single `span{…}` on the
-left binds, and the right side must use what it binds; any other variable
-is an error (`nothing binds $x`), since it would match every value:
+`status` is `unset`, `ok` or `error`; `kind` is `unspecified`, `internal`,
+`server`, `client`, `producer` or `consumer`; `source` is `stdout`, `stderr`
+or `otlp`. `service` is the resource attribute `service.name`, and `attrs` and
+`resource` take any key. Types do not convert: `500` is not `"500"`. A
+duration is text such as `"200ms"`, `"1.5s"` or `"1h30m"`. A condition is a string or
+a number, which the field equals, a variable `var("x")`, or a matcher:
 
-```text
-span{ test.name = "TestDouble" && input = $x } >> span{ output = $x * 2 }
+| Matcher | Holds when the field |
+|---|---|
+| `eq(V)` | equals `V`; the form for a bool, `eq(True)` |
+| `gt(V)`, `ge(V)`, `lt(V)`, `le(V)` | is above, at least, below or at most `V` |
+| `match("RE")` | matches the anchored regular expression |
+| `glob("GLOB")` | matches the glob |
+| `contains("TEXT")` | contains the text |
+| `longer_than("200ms")`, `shorter_than("1s")` | is a longer or shorter duration |
+| `exists()` | is there |
+| `~M` | does not match `M`, or is not there |
+| `M & N`, `M \| N` | matches both, or either |
+
+`and`, `or`, `not` and `if` work on booleans only: Starlark would take
+`a and b` as `b`, so using them on a selection, a matcher, a check or an output
+is an error that names `&`, `|` and `~`. These make a new selection from
+others:
+
+| Selection | Selects |
+|---|---|
+| `A & B`, `A \| B` | the items in both, or in either |
+| `~A` | the spans not in `A` |
+| `A >> B` | the items of `B` below one of `A` |
+| `B.child_of(A)` | the items of `B` whose parent is in `A` |
+| `B.after(A)` | the items of `B` with an earlier sibling in `A` |
+| `A << B` | the items of `A` with an item of `B` below them |
+| `A.before(B)` | the items of `A` with a later sibling in `B` |
+| `within(A)` | the items of `A` and the spans below them |
+| `path(A)` | the items of `A` and the spans below and above them |
+| `between(A, B)` | the spans from an item of `A` down to an item of `B`, both ends included |
+| `both(A, B)` | the items of both, if the trace has items of each |
+| `count(A, at_least = N)` | the items of `A`, if the trace has that many; also `at_most` and `exactly` |
+
+A variable binds to the value it first meets on the upper or earlier side of a
+relation (`A` in `A >> B`, `A << B`, `B.child_of(A)`, `B.after(A)` and
+`A.before(B)`), once per span there, and the other side can use it in
+arithmetic (`+ - * /`). Only a field equal to it in a single `span(...)` binds
+it, and the other side must use what is bound; any other variable is an error
+(`nothing binds var("x")`), since it would match every value:
+
+```python
+x = var("x")
+span(attrs = {"test.name": "TestDouble", "input": x}) >> span(attrs = {"output": x * 2})
 ```
 
-In `-e`, `where(...)` takes a query string or a selection built with
-`span(name=, service=, component=, kind=, status=, attrs={...})` and
-`log(body=, source=, severity=, attrs={...})`; a value is a literal,
-`match("RE")`, `glob("GLOB")`, `contains("TEXT")`, `longer_than("200ms")` or
-`shorter_than("1s")` (for `duration=`), or a variable `var("x")` with
-arithmetic. Selections join with `&`, `|`, `>>`, `~`, `b.child_of(a)` and
-`b.after(a)`:
+`--print-plan` writes a selection as the calls that make it, so it can be
+copied from a plan into `-e`:
 
 ```sh
-praytel -e 'where(span(service = "checkout") >> span(status = "error")) | tree() | settled | stderr' -- ./server
+praytel -e 'where(path(span(service = "checkout") >> span(status = "error"))) | tree() | settled | stderr' -- ./server
 ```
 
-`where` shows each selected span in place: with its ancestors and
-descendants and their logs (a log query keeps only the selected logs). On
-the stream, which prints each line as it comes, `where` takes only a query
+`where` shows the selected spans and no others, each with its logs (a query
+that single logs answer keeps only the logs it selects). A span whose parent
+is not selected shows below its nearest selected ancestor, with `…` before
+its name. To see more of the tree, select more of it: `where(path(A))` shows
+each match in its place, and `where(between(A, B))` one part of a run, which
+makes a golden that a new span elsewhere does not change
+([an example](../../demo/checks/charge.star)). A function from a selection to
+a larger one is a lens of your own, and a script can `load()` it:
+
+```python
+def with_callers(m):
+    return m | span() << m
+
+output(where(with_callers(span(status = "error"))) | tree() | final | stdout)
+```
+
+On the stream, which prints each line as it comes, `where` takes only a query
 that one log decides, such as `log(source = "stderr")`.
 
 ## Checks
@@ -263,6 +386,7 @@ A check is a statement about selections, declared in `-e` with a call:
 | `some(S)` | something in the run matches `S` |
 | `every(A, has = S)` | each span of `A` has an item of `S` below it |
 | `every(A, has = at_most(N, S))` | … at most `N` of them (also `at_least`, `exactly`) |
+| `always(A, S)` | each item of `A` is also in `S` |
 | `at_least(N, S)`, `at_most(N, S)`, `exactly(N, S)` | the run has that many items of `S` |
 
 Each check judges a trace when it settles, again if a late span gives it a
@@ -273,8 +397,9 @@ end, and gives `name = "..."` or its own text as its name:
 praytel -e demo/checks/shop.star -- sh -c 'cd demo/workloads/shop && go run .'
 ```
 
-The **anchor rule**: the left side of each `>` and `>>`, and the first
-argument of `every`, must match at least once in the run, or the check fails
+The **anchor rule**: the left side of each `>>` and `<<`, the argument of `child_of`,
+`within` and `path`, both ends of `between`, and the first
+argument of `every` and `always`, must match at least once in the run, or the check fails
 with `check never exercised`. A span renamed in the code then fails the
 check instead of passing it with nothing to judge. To say something never
 happens, write `never(S)`.
@@ -287,6 +412,22 @@ a run it did not see whole: one cut short by a signal, or whose telemetry
 was not all read. `--format=ndjson` reports one JSON object per judged trace
 (`check`, `trace_id`, `revision`, `outcome`, `evidence`,
 `incomplete_reasons`) and one for the run.
+
+A check that found too few spans says which spans came close. A near miss has
+the name, service and component that the check asks for, and differs in
+another field:
+
+```
+praytel: check exactly(1, span(name = "Gateway.Charge", status = "error")): FAIL
+  0 matched, want exactly 1
+  near miss payments/Gateway.Charge in trace web/Orders.Create{order.id="A-1001"}
+    status: want "error", got "ok"
+```
+
+At most three are shown, the closest first; `no candidate` means that no span
+has that name, or that the selection gives none. NDJSON has them as
+`near_misses` on the record of the run. Traces that were evicted are not
+searched.
 
 Loops and functions make table tests:
 
@@ -312,12 +453,14 @@ every(span(kind = "server"), has = at_most(10, span(attrs = {"db.system": "postg
 ```
 
 `table(SELECTION, columns = [...])` writes one row per selected span, with
-the fields of its columns (`span:name`, `span:duration`, `test.name`, …):
-tab-separated under a header, or JSON objects with `--format=ndjson`. Rows
+the fields of its columns: tab-separated under a header, or JSON objects
+with `--format=ndjson`. A column is a keyword of `span(...)` (`name`,
+`service`, `component`, `kind`, `status`, `duration`, `trace_id`), `id`,
+`parent_id`, `trace_duration`, or a key as `attrs.KEY` or `resource.KEY`. Rows
 are sorted, so a table can be a golden:
 
 ```sh
-praytel -e 'table(span(name = "test.TestDouble"), columns = ["input", "output"]) | final | file("testdata/double.tsv")' -- go test -count=1 .
+praytel -e 'table(span(name = "test.TestDouble"), columns = ["attrs.input", "attrs.output"]) | final | file("testdata/double.tsv")' -- go test -count=1 .
 ```
 
 ## Exit status

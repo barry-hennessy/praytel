@@ -12,7 +12,7 @@ import (
 
 // Result is what a query selects in one trace: span IDs and log IDs. A log
 // selector also selects the span its log is assigned to, so logs can take
-// part in > and >>.
+// part in the relations between spans.
 type Result struct {
 	Spans map[string]bool
 	Logs  map[string]bool
@@ -21,9 +21,9 @@ type Result struct {
 // Empty reports whether the query selected nothing.
 func (r Result) Empty() bool { return len(r.Spans) == 0 && len(r.Logs) == 0 }
 
-// Env holds the values of variables. A comparison field = $x with $x not
-// yet bound binds $x to the field's value; the selection on the other side
-// of >, >> or ~> then sees it, once for each span that bound it.
+// Env holds the values of variables. A field that must equal a variable not
+// yet bound binds it to the field's value; the selection on the other side of
+// the relation then sees it, once for each span that bound it.
 type Env map[string]domain.Value
 
 // Trace is one trace, indexed for evaluation.
@@ -85,6 +85,20 @@ func (t *Trace) Logs() []*projection.Log { return t.logs }
 // Span is the selectable span with this ID, or nil.
 func (t *Trace) Span(id string) *projection.Span { return t.spans[id] }
 
+// Root is the first span of the trace that has no parent in it, or nil.
+func (t *Trace) Root() *projection.Span {
+	var root *projection.Span
+	for _, sp := range t.spans {
+		if t.spans[sp.ParentID] != nil {
+			continue
+		}
+		if root == nil || sp.Start.Before(root.Start) || sp.Start.Equal(root.Start) && sp.ID < root.ID {
+			root = sp
+		}
+	}
+	return root
+}
+
 // Duration is from the first span's start to the last span's end.
 func (t *Trace) Duration() (time.Duration, bool) {
 	if !t.hasDuration {
@@ -125,19 +139,7 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 	case Either:
 		return union(EvalEnv(e.L, t, env), EvalEnv(e.R, t, env))
 	case Inter:
-		l, r := EvalEnv(e.L, t, env), EvalEnv(e.R, t, env)
-		out := empty()
-		for id := range l.Spans {
-			if r.Spans[id] {
-				out.Spans[id] = true
-			}
-		}
-		for id := range l.Logs {
-			if r.Logs[id] {
-				out.Logs[id] = true
-			}
-		}
-		return out
+		return inter(EvalEnv(e.L, t, env), EvalEnv(e.R, t, env))
 	case Not:
 		x := EvalEnv(e.X, t, env)
 		out := empty()
@@ -148,23 +150,31 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 		}
 		return out
 	case Child:
-		return t.related(e.Parent, e.Kid, env, func(sp *projection.Span, anchors map[string]bool) bool {
-			return anchors[sp.ParentID]
+		return t.related(e.Parent, e.Kid, env, func(anchors map[string]bool) keepFn {
+			return func(sp *projection.Span) bool { return anchors[sp.ParentID] }
 		})
 	case Desc:
-		return t.related(e.Anc, e.Kid, env, func(sp *projection.Span, anchors map[string]bool) bool {
-			return t.hasAncestor(sp, anchors)
+		return t.related(e.Anc, e.Kid, env, func(anchors map[string]bool) keepFn {
+			return func(sp *projection.Span) bool { return t.hasAncestor(sp, anchors) }
 		})
 	case After:
-		return t.related(e.Prev, e.Next, env, func(sp *projection.Span, prev map[string]bool) bool {
-			for id := range prev {
-				if p := t.spans[id]; p != nil && p.ID != sp.ID && p.ParentID == sp.ParentID &&
-					!p.Start.IsZero() && p.Start.Before(sp.Start) {
-					return true
-				}
-			}
-			return false
-		})
+		return t.related(e.Prev, e.Next, env, t.laterThan)
+	case Above:
+		return t.relating(e.X, e.Below, env, t.above)
+	case Before:
+		return t.relating(e.X, e.Later, env, t.earlierThan)
+	case Within:
+		x := EvalEnv(e.X, t, env)
+		return Result{Spans: t.withBelow(x.Spans), Logs: x.Logs}
+	case Path:
+		x := EvalEnv(e.X, t, env)
+		return Result{Spans: t.path(x.Spans), Logs: x.Logs}
+	case Between:
+		from, to := EvalEnv(e.From, t, env), EvalEnv(e.To, t, env)
+		return inter(
+			Result{Spans: t.withBelow(from.Spans), Logs: from.Logs},
+			Result{Spans: t.withAbove(to.Spans), Logs: to.Logs},
+		)
 	case Count:
 		x := EvalEnv(e.X, t, env)
 		n := len(x.Spans)
@@ -179,25 +189,70 @@ func EvalEnv(e Expr, t *Trace, env Env) Result {
 	return empty()
 }
 
+// keepFn reports whether a relation keeps an item, given its span.
+type keepFn = func(*projection.Span) bool
+
 // related is the items of kid whose span stands in rel to a span of
 // anchor. If anchor binds variables that kid uses, kid is evaluated once for
 // each anchor span, with that span's values.
-func (t *Trace) related(anchor, kid Expr, env Env, rel func(*projection.Span, map[string]bool) bool) Result {
+func (t *Trace) related(anchor, kid Expr, env Env, rel func(anchors map[string]bool) keepFn) Result {
 	sel, ok := anchor.(Select)
 	if !ok || sel.Kind != KindSpan || !bindsFor(sel, kid, env) {
-		anchors := EvalEnv(anchor, t, env).Spans
-		return t.keep(EvalEnv(kid, t, env), func(sp *projection.Span) bool { return rel(sp, anchors) })
+		return t.keep(EvalEnv(kid, t, env), rel(EvalEnv(anchor, t, env).Spans))
 	}
 	out := empty()
 	for id, sp := range t.spans {
-		bound, ok := BindSpan(sel, sp, t, env)
-		if !ok {
-			continue
+		if bound, ok := BindSpan(sel, sp, t, env); ok {
+			out = union(out, t.keep(EvalEnv(kid, t, bound), rel(map[string]bool{id: true})))
 		}
-		one := map[string]bool{id: true}
-		out = union(out, t.keep(EvalEnv(kid, t, bound), func(s *projection.Span) bool { return rel(s, one) }))
 	}
 	return out
+}
+
+// relating is related from the other side: the items of anchor whose span
+// stands in rel to a span of kid. A variable goes the same way, from anchor
+// to kid.
+func (t *Trace) relating(anchor, kid Expr, env Env, rel func(kids map[string]bool) keepFn) Result {
+	sel, ok := anchor.(Select)
+	if !ok || sel.Kind != KindSpan || !bindsFor(sel, kid, env) {
+		return t.keep(EvalEnv(anchor, t, env), rel(EvalEnv(kid, t, env).Spans))
+	}
+	out := empty()
+	for id, sp := range t.spans {
+		if bound, ok := BindSpan(sel, sp, t, env); ok && rel(EvalEnv(kid, t, bound).Spans)(sp) {
+			out.Spans[id] = true
+		}
+	}
+	return out
+}
+
+// laterThan keeps the spans with an earlier sibling in prev.
+func (t *Trace) laterThan(prev map[string]bool) keepFn {
+	first := map[string]time.Time{} // parent → the first start
+	for id := range prev {
+		p := t.spans[id]
+		if p == nil || p.Start.IsZero() {
+			continue
+		}
+		if at, ok := first[p.ParentID]; !ok || p.Start.Before(at) {
+			first[p.ParentID] = p.Start
+		}
+	}
+	return func(sp *projection.Span) bool {
+		at, ok := first[sp.ParentID]
+		return ok && at.Before(sp.Start)
+	}
+}
+
+// earlierThan keeps the spans with a later sibling in next.
+func (t *Trace) earlierThan(next map[string]bool) keepFn {
+	last := map[string]time.Time{} // parent → the last start
+	for id := range next {
+		if n := t.spans[id]; n != nil && n.Start.After(last[n.ParentID]) {
+			last[n.ParentID] = n.Start
+		}
+	}
+	return func(sp *projection.Span) bool { return !sp.Start.IsZero() && sp.Start.Before(last[sp.ParentID]) }
 }
 
 // bindsFor reports whether sel binds a variable that kid uses and env does
@@ -224,7 +279,7 @@ func binds(p Pred, v string) bool {
 }
 
 // BindSpan reports whether the selection matches sp, and the variables its
-// unbound $x comparisons take from sp, added to env. A query that is not a
+// unbound variables take from sp, added to env. A query that is not a
 // span selector is only matched.
 func BindSpan(e Expr, sp *projection.Span, t *Trace, env Env) (Env, bool) {
 	sel, ok := e.(Select)
@@ -269,6 +324,21 @@ func bind(p Pred, get func(Field) (domain.Value, bool), env Env) bool {
 }
 
 func empty() Result { return Result{Spans: map[string]bool{}, Logs: map[string]bool{}} }
+
+func inter(a, b Result) Result {
+	out := empty()
+	for id := range a.Spans {
+		if b.Spans[id] {
+			out.Spans[id] = true
+		}
+	}
+	for id := range a.Logs {
+		if b.Logs[id] {
+			out.Logs[id] = true
+		}
+	}
+	return out
+}
 
 func union(a, b Result) Result {
 	out := empty()
@@ -333,11 +403,19 @@ func (t *Trace) selectAll(s Select, env Env) Result {
 	return out
 }
 
-// MatchSpan reports whether p holds for sp. trace:duration needs the trace
-// and is missing here.
+// MatchSpan reports whether p holds for sp.
 func MatchSpan(p Pred, sp *projection.Span) bool {
 	return matchEnv(p, func(f Field) (domain.Value, bool) { return spanField(sp, nil, f) }, nil)
 }
+
+// Holds reports whether p holds for a span of the trace, with the variables
+// of env bound.
+func (t *Trace) Holds(p Pred, sp *projection.Span, env Env) bool {
+	return matchEnv(p, func(f Field) (domain.Value, bool) { return spanField(sp, t, f) }, env)
+}
+
+// Value is a span's value of a field, and whether it has one.
+func (t *Trace) Value(sp *projection.Span, f Field) (domain.Value, bool) { return spanField(sp, t, f) }
 
 // MatchLog reports whether p holds for l.
 func MatchLog(p Pred, l *projection.Log) bool {
@@ -409,6 +487,10 @@ func matchEnv(p Pred, get func(Field) (domain.Value, bool), env Env) bool {
 	}
 	return false
 }
+
+// Value is the result of the arithmetic with the variables of env, and
+// whether they are all bound.
+func (e *Expression) Value(env Env) (domain.Value, bool) { return evalExpression(e, env) }
 
 // evalExpression computes arithmetic. A bare variable keeps its type; any
 // operator works on numbers (durations are nanoseconds).
@@ -486,7 +568,7 @@ func compareValues(v, w domain.Value, op Op) bool {
 	x, ok := number(v)
 	y, ok2 := number(w)
 	if !ok || !ok2 {
-		return op == Ne
+		return false
 	}
 	return compareNumbers(x, y, op)
 }
@@ -495,8 +577,6 @@ func compareNumbers(x, y float64, op Op) bool {
 	switch op {
 	case Eq:
 		return x == y
-	case Ne:
-		return x != y
 	case Gt:
 		return x > y
 	case Ge:
@@ -602,26 +682,23 @@ func logField(l *projection.Log, f Field) (domain.Value, bool) {
 }
 
 // compare applies c to v. Types do not convert: 500 is not "500". A
-// comparison between types that do not compare is false, except != which
-// is true.
+// comparison between types that do not compare is false.
 func compare(v domain.Value, c *Cmp) bool {
 	switch c.Op {
-	case Re, NRe:
+	case Re:
 		s, ok := v.AsString()
-		return ok && c.re != nil && c.re.MatchString(s) == (c.Op == Re)
+		return ok && c.re != nil && c.re.MatchString(s)
 	case Contains:
 		s, ok := v.AsString()
 		return ok && strings.Contains(s, c.Value.S)
 	}
 	cmp, ok := order(v, c.Value)
 	if !ok {
-		return c.Op == Ne
+		return false
 	}
 	switch c.Op {
 	case Eq:
 		return cmp == 0
-	case Ne:
-		return cmp != 0
 	case Gt:
 		return cmp > 0
 	case Ge:

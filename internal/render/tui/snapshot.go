@@ -239,6 +239,7 @@ func (m *Model) canonicalise(opts SnapshotOptions) []string {
 	}
 
 	var declared, unclosed, orphaned int
+	elided := false
 	for sp := range m.forest.Spans() {
 		switch {
 		case sp.Declared:
@@ -246,6 +247,7 @@ func (m *Model) canonicalise(opts SnapshotOptions) []string {
 		case !sp.Closed && !sp.Synthetic:
 			unclosed++
 		}
+		elided = elided || sp.Elided
 		if sp.ParentID != "" && m.forest.Span(sp.TraceID, sp.ParentID) == nil {
 			orphaned++
 		}
@@ -319,13 +321,50 @@ func (m *Model) canonicalise(opts SnapshotOptions) []string {
 		keyOf(r)
 	}
 
-	byKey := func(s []*spanView) {
-		sort.SliceStable(s, func(i, j int) bool { return keys[s[i]] < keys[s[j]] })
+	// Spans that differ only in where a where stage hid a span go by those
+	// marks. The marks come last, so that hiding one more span never moves
+	// another.
+	marks := make(map[*spanView]string)
+	order := func(s []*spanView) {
+		sort.SliceStable(s, func(i, j int) bool {
+			if a, b := keys[s[i]], keys[s[j]]; a != b {
+				return a < b
+			}
+			return marks[s[i]] < marks[s[j]]
+		})
 	}
-	byKey(roots)
-	for _, kids := range children {
-		byKey(kids)
+	var mark func(sp *spanView)
+	mark = func(sp *spanView) {
+		if _, ok := marks[sp]; ok {
+			return
+		}
+		marks[sp] = "" // as for keys
+		kids := children[selectionKey(sp.TraceID, sp.ID)]
+		for _, c := range kids {
+			mark(c)
+		}
+		order(kids)
+		var b strings.Builder
+		if sp.Elided {
+			b.WriteByte('*')
+		}
+		b.WriteByte('[')
+		for _, c := range kids {
+			b.WriteString(marks[c])
+		}
+		b.WriteByte(']')
+		marks[sp] = b.String()
 	}
+	if elided {
+		for _, r := range roots {
+			mark(r)
+		}
+	} else { // no marks to order by
+		for _, kids := range children {
+			order(kids)
+		}
+	}
+	order(roots)
 
 	next := 0
 	var number func(sp *spanView)

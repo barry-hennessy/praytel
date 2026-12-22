@@ -18,9 +18,12 @@ import (
 
 // Span is one span as the events have described it so far.
 type Span struct {
-	ID        string
-	TraceID   string
-	ParentID  string
+	ID       string
+	TraceID  string
+	ParentID string
+	// Elided is true where a stage shows the span below an ancestor that is
+	// not its parent, because it hides the spans between them.
+	Elided    bool
 	Name      string
 	Component string
 	// StatusMsg is the status message or, for a span in error with none, the
@@ -58,6 +61,8 @@ type Log struct {
 	SeverityNumber int32
 	SeverityText   string
 	Attributes     []domain.Attr
+	// Order is the arrival order of the log among spans and logs.
+	Order int
 }
 
 // Forest is the projection of one run.
@@ -202,7 +207,7 @@ func (f *Forest) Apply(ev domain.Event) {
 		f.logs[ev.ID] = &Log{
 			ID: ev.ID, Body: ev.Body, TraceID: traceID, SpanID: spanID,
 			Source: ev.Source, SeverityNumber: ev.SeverityNumber, SeverityText: ev.SeverityText,
-			Attributes: ev.Attributes,
+			Attributes: ev.Attributes, Order: f.nextOrder,
 		}
 		if ev.SpanID == "" && ev.DeclaredSpanID != "" {
 			sp := f.ensureSpan(ev.DeclaredTraceID, ev.DeclaredSpanID)

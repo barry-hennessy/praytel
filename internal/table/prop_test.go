@@ -9,6 +9,7 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/table"
 	"github.com/barry-hennessy/praytel/internal/view"
 )
@@ -36,15 +37,15 @@ type aTableOfARunInTwoOrders struct {
 // aTableOf draws a query and one to four of the fields the generated
 // spans have as columns.
 func aTableOf(t *rapid.T, run proptest.Run) aTable {
-	fields := []string{"span:name", "span:component", "span:status", "span:duration", "k", "n", "flag"}
+	fields := []string{"name", "component", "status", "duration", "id", "trace_duration", "resource.svc", "attrs.k", "attrs.n", "attrs.flag"}
 	g := aTable{
 		query:   proptest.AnyQuery(t),
 		columns: rapid.SliceOfNDistinct(rapid.SampledFrom(fields), 1, 4, rapid.ID[string]).Draw(t, "columns"),
 		run:     run,
 	}
 	var err error
-	if g.view, err = table.New(query.Format(g.query), g.columns, false); err != nil {
-		t.Fatalf("table of %s with columns %v: %v", query.Format(g.query), g.columns, err)
+	if g.view, err = table.New(selection.Format(g.query), g.columns, false); err != nil {
+		t.Fatalf("table of %s with columns %v: %v", selection.Format(g.query), g.columns, err)
 	}
 	return g
 }
@@ -80,10 +81,10 @@ func TestPropATableDoesNotDependOnArrivalOrder(t *testing.T) {
 
 		if !slices.Equal(rows, sameRows) {
 			t.Fatalf("table of %s\none order:\n%s\nanother order:\n%s\nevents:\n%s\nin the other order:\n%s",
-				query.Format(g.query), strings.Join(rows, "\n"), strings.Join(sameRows, "\n"), g.run, g.sameRun)
+				selection.Format(g.query), strings.Join(rows, "\n"), strings.Join(sameRows, "\n"), g.run, g.sameRun)
 		}
 		if !slices.IsSorted(rows) {
-			t.Fatalf("table of %s is not sorted:\n%s", query.Format(g.query), strings.Join(rows, "\n"))
+			t.Fatalf("table of %s is not sorted:\n%s", selection.Format(g.query), strings.Join(rows, "\n"))
 		}
 	})
 }
@@ -96,7 +97,7 @@ func TestPropATableHasOneRowForEachSelectedSpan(t *testing.T) {
 
 		if selected := g.spansSelected(); len(rows) != selected {
 			t.Fatalf("%s selects %d spans, but the table has %d rows:\n%s\nevents:\n%s",
-				query.Format(g.query), selected, len(rows), strings.Join(rows, "\n"), g.run)
+				selection.Format(g.query), selected, len(rows), strings.Join(rows, "\n"), g.run)
 		}
 		if header != strings.Join(g.columns, "\t") {
 			t.Fatalf("header %q for columns %v", header, g.columns)

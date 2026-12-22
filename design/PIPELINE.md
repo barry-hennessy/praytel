@@ -80,6 +80,12 @@ A stage operates in one of two places:
 
 Each stage gives the two forms. A stage must not remove a control event.
 
+`where(s)` shows the spans in `s` and no other span. A span whose parent is
+hidden connects to its nearest ancestor on show, and the tree writes `…` on
+that line. A lens is a function that gets a selection and gives a larger one,
+for example `path(m)`. Starlark calls it when it makes the plan. The plan
+holds only the selection that results.
+
 ## Two types of query
 
 A record-local query can make a decision when the event arrives. Thus a
@@ -127,6 +133,8 @@ On each tick:
 4. The TUI draws the panes.
 
 When the user types:
+- A pane program that the user changes becomes the plan of its pane. Praytel
+  compiles it when the user presses Enter, and not in the update of the TUI.
 - A key for scroll or a change of window size changes the viewport. It does
   not change the plan.
 - A change to the search query changes the plan of the pane. Praytel compiles
@@ -155,8 +163,12 @@ Two front-ends make a plan:
 
 ## The `--execute` flag
 
-The flag `--execute` (short form `-e`) accepts Starlark. You can use the flag
-more than one time. All values go into one plan.
+The flag `--execute` (short form `-e`) accepts one Starlark value: a snippet or
+a `.star` file. A plan can still hold more than one output: give a list of
+outputs, or a script that calls `output(...)` more than one time. Praytel runs
+the command one time and gives that run to each output. They are not separate
+runs. If two outputs have the same stream as their sink (for example two to
+`stdout`), their lines are mixed in arrival order.
 
 - If the value ends with `.star`, praytel reads the file at that path. If the
   file is not there, praytel shows an error.
@@ -171,13 +183,17 @@ The `|` operator connects the parts of an output. Praytel defines `|` on its
 own Starlark types. Example:
 
 ```sh
-praytel -e 'where("span{ span:status = error }") | tree() | settled | stderr' -- ./server
+praytel -e 'where(path(span(status = "error"))) | tree() | settled | stderr' -- ./server
 ```
 
 Starlark runs one time when praytel starts. In the TUI, Starlark runs again
 when a file changes or when the user changes a query. The script calls
 builtins. The builtins make plan values. Then Starlark stops. Starlark does
 not see events.
+
+A global name gets a value one time, as in Bazel. A second assignment to a
+global name is an error. A loop variable at the top level is a global name. In a
+function, a second assignment is permitted.
 
 Starlark gives these functions:
 - Variables and functions.
@@ -187,29 +203,31 @@ Starlark gives these functions:
 Scripts cannot do I/O. They cannot read the time. They cannot make random
 values. Thus a script always gives the same plan.
 
-Queries go into Starlark as strings or as builder calls. Both make the same
-query tree:
+Builder calls make the query tree. There is no other query language:
 
 ```python
-where("span{ resource.service.name = \"checkout\" && span:status = error }")
 where(span(service = "checkout", status = "error"))
 ```
 
-Use the builder form on the command line. It needs fewer quotes.
+A plan holds each selection as canonical text. Canonical text is the builder
+call that makes the same query tree, with its arguments in a fixed order.
+Thus you can copy a selection or a check from `--print-plan` into a script.
 
 ## Selections
 
 A selection is a set of spans or logs. Write a selection in one of these
 forms:
 
-- `span(name=, service=, kind=, status=, attrs={...})`
-- `log(body=, severity=, source=, attrs={...})`
-- A query string, for example `"span{ span:status = error }"`.
+- `span(name=, service=, component=, kind=, status=, duration=, trace_id=,
+  attrs={...}, resource={...})`
+- `log(body=, source=, severity=, severity_text=, trace_id=, attrs={...})`
 
 The keyword arguments give the intrinsic fields. The `attrs` dictionary gives
 the attributes. Its keys are the OTel attribute keys, for example
 `"db.system"`. A value can be a literal or a matcher, for example
-`match(".*DROP.*")` or `glob("http.*")`.
+`match(".*DROP.*")` or `glob("http.*")`. The operators `&`, `|` and `~` also
+connect matchers: `~match("x")` accepts each value that `match("x")` does not
+accept, and also accepts a record that does not have the field.
 
 Use these operators to make a new selection:
 
@@ -220,9 +238,20 @@ Use these operators to make a new selection:
 | `~a` | The items that are not in `a`. |
 | `a >> b` | The items in `b` that are below an item in `a`. |
 | `b.child_of(a)` | The items in `b` whose parent is in `a`. |
+| `b.after(a)` | The items in `b` that have an earlier sibling in `a`. |
+| `a << b` | The items in `a` with an item of `b` below them. |
+| `a.before(b)` | The items in `a` that have a later sibling in `b`. |
+| `within(a)` | `a \| a >> span()` |
+| `path(a)` | `within(a) \| span() << a` |
+| `between(a, b)` | `within(a) & (b \| span() << b)` |
+| `both(a, b)` | The items of `a` and of `b`, if the trace has items of the two. |
+| `count(a, at_least = n)` | The items of `a`, if the trace has that number of them. `at_most` and `exactly` are also bounds. |
 
 Starlark does not let a script change the meaning of `==` or `<`. Thus the
-conditions are keyword arguments and dictionaries, not comparisons.
+conditions are keyword arguments and dictionaries, not comparisons. It also does
+not let a script change `and`, `or` and `not`. Praytel gives an error if a
+script uses one of them, or `if`, on a selection, a matcher, a check or an
+output. The error names `&`, `|` and `~`.
 
 The `|` operator also connects the parts of an output. Refer to
 "The `--execute` flag". Praytel selects the meaning from the types:
@@ -239,6 +268,7 @@ procedure as a rule call in a Bazel `BUILD` file.
 | `never(s)` | No item matches `s`. |
 | `some(s)` | At least one item in the run matches `s`. |
 | `every(a, has = s)` | Each item in `a` has at least one item of `s` below it. |
+| `always(a, s)` | Each item in `a` is also in `s`. |
 | `at_least(n, s)`, `at_most(n, s)`, `exactly(n, s)` | A count. Use it alone, or as the `has` value of `every`. |
 
 Examples:
@@ -302,10 +332,10 @@ for x in [0, 1, 2, 7, -3]:
 
 If the inputs are not known before the run, use a variable. A variable binds
 to a value in the anchor. The check then uses that value below the anchor.
-Only `field = $x` in an anchor that is one span selection binds a variable.
+Only a field that equals the variable, in an anchor that is one span
+selection, binds it.
 Plan validation rejects a variable that nothing binds, because a comparison
 with such a variable is true for every value.
-Variable binding is a later function.
 
 ```python
 x = var("x")
@@ -318,3 +348,7 @@ every(span(attrs = {"test.name": "TestDouble", "input": x}),
 We do not give Starlark functions that run on each trace. We add this
 function only if a real case cannot use variables, counts and the other
 query expressions.
+
+We do not merge several `--execute` values into one plan. Give `-e` one time.
+A second `-e` is a usage error. We can let `-e` repeat later if a real case
+needs a committed `.star` file and an inline output in the same run.

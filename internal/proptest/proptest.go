@@ -11,6 +11,8 @@ package proptest
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // The vocabulary. Queries compare with these values, and with a few that
@@ -272,23 +275,24 @@ type Queries struct {
 	Kind  query.Kind
 	// NoNot leaves ! between selections out.
 	NoNot bool
-	// Vars puts variables in: relations whose left side binds $x for the
+	// Vars puts variables in: relations whose left side binds var("x") for the
 	// right (see Bound), and now and then a variable where nothing binds
 	// it, which query.CheckVars must reject.
 	Vars bool
 }
 
-// Query draws a query as a tree, already checked: its text is
-// query.Format, which parses back to the same tree.
+// Query draws a query as a tree, already checked, in the form the Starlark
+// builders make: a selector has one condition for each of its fields, in a
+// fixed order.
 func Query(t *rapid.T, q Queries) query.Expr {
 	e := expr(t, q, 3)
 	if !q.Vars {
 		if err := query.CheckVars(e); err != nil {
-			t.Fatalf("the generator made a variable it was not asked for: %s: %v", query.Format(e), err)
+			t.Fatalf("the generator made a variable it was not asked for: %s: %v", selection.Format(e), err)
 		}
 	}
 	if err := query.Check(e); err != nil {
-		t.Fatalf("the generator made a query that does not check: %s: %v", query.Format(e), err)
+		t.Fatalf("the generator made a query that does not check: %s: %v", selection.Format(e), err)
 	}
 	return e
 }
@@ -299,7 +303,7 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 		kind = pick(t, "kind", []query.Kind{query.KindSpan, query.KindSpan, query.KindLog})
 	}
 	if depth == 0 || chance(t, "selection", 40) {
-		sel := selection(t, kind, q.Local)
+		sel := Selection(t, kind)
 		if q.Vars && chance(t, "stray variable", 6) {
 			sel.Pred = &query.Cmp{Field: query.Field{Scope: kind.String(), Name: "n"}, Op: query.Eq, Value: variable(pick(t, "stray", []string{"x", "y"}))}
 		}
@@ -308,29 +312,39 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 	if q.Vars && chance(t, "binds", 30) {
 		return Bound(t).Expr
 	}
-	ops := []string{"&", "||"}
+	ops := []string{"&", "|"}
 	if !q.NoNot {
-		ops = append(ops, "!")
+		ops = append(ops, "~")
 	}
 	if !q.Local {
-		ops = append(ops, "&&", ">", ">>", ">", ">>", "~>", "count")
+		ops = append(ops, "both", "child_of", ">>", "child_of", ">>", "after", "<<", "<<", "before", "within", "path", "between", "count")
 	}
 	l, r := func() query.Expr { return expr(t, q, depth-1) }, func() query.Expr { return expr(t, q, depth-1) }
 	switch pick(t, "operator", ops) {
 	case "&":
 		return query.Inter{L: l(), R: r()}
-	case "||":
+	case "|":
 		return query.Either{L: l(), R: r()}
-	case "!":
+	case "~":
 		return query.Not{X: l()}
-	case "&&":
+	case "both":
 		return query.Both{L: l(), R: r()}
-	case ">":
+	case "child_of":
 		return query.Child{Parent: l(), Kid: r()}
-	case "~>":
+	case "after":
 		return query.After{Prev: l(), Next: r()}
+	case "<<":
+		return query.Above{X: l(), Below: r()}
+	case "before":
+		return query.Before{X: l(), Later: r()}
+	case "within":
+		return query.Within{X: l()}
+	case "path":
+		return query.Path{X: l()}
+	case "between":
+		return query.Between{From: l(), To: r()}
 	case "count":
-		return query.Count{X: l(), Op: pick(t, "count op", numberOps), N: int64(rapid.IntRange(0, 3).Draw(t, "count"))}
+		return query.Count{X: l(), Op: pick(t, "count op", countOps), N: int64(rapid.IntRange(0, 3).Draw(t, "count"))}
 	}
 	return query.Desc{Anc: l(), Kid: r()}
 }
@@ -345,7 +359,7 @@ type BoundQuery struct {
 	Expr   query.Expr
 	Anchor query.Select
 	Kid    query.Select
-	// Rel is ">", ">>" or "~>".
+	// Rel is "child_of", ">>" or "after".
 	Rel   string
 	Var   string
 	Field query.Field
@@ -354,30 +368,27 @@ type BoundQuery struct {
 // Relate is anchor rel kid.
 func Relate(rel string, anchor, kid query.Expr) query.Expr {
 	switch rel {
-	case ">":
+	case "child_of":
 		return query.Child{Parent: anchor, Kid: kid}
-	case "~>":
+	case "after":
 		return query.After{Prev: anchor, Next: kid}
 	}
 	return query.Desc{Anc: anchor, Kid: kid}
 }
 
 // Bound draws a relation whose left side binds a variable that its right
-// side uses: span{ … n = $x } >> span{ … k = $x * 2 }.
+// side uses: span(attrs = {"n": var("x")}) >> span(attrs = {"k": var("x") * 2}).
 func Bound(t *rapid.T) BoundQuery {
 	b := BoundQuery{
-		Rel:   pick(t, "relation", []string{">", ">>", "~>"}),
+		Rel:   pick(t, "relation", []string{"child_of", ">>", "after"}),
 		Var:   "x",
 		Field: query.Field{Scope: "span", Name: pick(t, "bound key", []string{"n", "n", "k"})},
 	}
 	with := func(k query.Kind, c *query.Cmp) query.Pred {
-		switch rapid.IntRange(0, 3).Draw(t, "beside") {
-		case 0:
-			return query.PAnd{L: Pred(t, k, 1), R: c}
-		case 1:
-			return query.PAnd{L: c, R: Pred(t, k, 1)}
+		if chance(t, "alone", 50) {
+			return c
 		}
-		return c
+		return conditions(t, k, map[string]query.Pred{c.Field.Name: c})
 	}
 	b.Anchor = query.Select{Kind: query.KindSpan, Pred: with(query.KindSpan, &query.Cmp{Field: b.Field, Op: query.Eq, Value: variable(b.Var)})}
 
@@ -392,65 +403,103 @@ func Bound(t *rapid.T) BoundQuery {
 		{Op: '*', L: num(2), R: x},
 		{Op: '/', L: x, R: num(2)},
 		{Op: '+', L: x, R: half},
+		{Op: '-', L: x, R: &query.Expression{Num: &query.Value{Kind: query.Duration, I: int64(50 * time.Millisecond)}}},
 		{Op: '-', L: &query.Expression{Op: '*', L: x, R: x}, R: num(1)},
 	})
 	kind := pick(t, "kid kind", []query.Kind{query.KindSpan, query.KindSpan, query.KindLog})
 	b.Kid = query.Select{Kind: kind, Pred: with(kind, &query.Cmp{
 		Field: query.Field{Scope: kind.String(), Name: pick(t, "used key", []string{"n", "n", "k"})},
-		Op:    pick(t, "used op", []query.Op{query.Eq, query.Eq, query.Eq, query.Ne, query.Gt, query.Le}),
+		Op:    pick(t, "used op", []query.Op{query.Eq, query.Eq, query.Eq, query.Gt, query.Le}),
 		Value: query.Value{Kind: query.Arith, E: use},
 	})}
 	b.Expr = Relate(b.Rel, b.Anchor, b.Kid)
 	return b
 }
 
-// Selection draws span{…} or log{…}.
-func Selection(t *rapid.T, k query.Kind) query.Select { return selection(t, k, false) }
-
-// selection draws a selection; with local, one that a single record
-// decides, so without trace:duration.
-func selection(t *rapid.T, k query.Kind, local bool) query.Select {
+// Selection draws span(…) or log(…).
+func Selection(t *rapid.T, k query.Kind) query.Select {
 	if chance(t, "everything", 15) {
 		return query.Select{Kind: k}
 	}
-	return query.Select{Kind: k, Pred: pred(t, k, 2, local)}
+	return query.Select{Kind: k, Pred: Pred(t, k)}
 }
 
-// Pred draws a condition on one record of kind k.
-func Pred(t *rapid.T, k query.Kind, depth int) query.Pred { return pred(t, k, depth, false) }
+// Pred draws the conditions of a selector, as the builders make them.
+func Pred(t *rapid.T, k query.Kind) query.Pred { return conditions(t, k, nil) }
 
-func pred(t *rapid.T, k query.Kind, depth int, local bool) query.Pred {
-	if depth == 0 || chance(t, "comparison", 55) {
-		if chance(t, "exists", 10) {
-			return query.Exists{Field: query.Field{Scope: k.String(), Name: pick(t, "exists key", []string{"k", "n", "flag", "none"})}}
+// The fields a selector can have, in the order the builders put them in the
+// tree: the keywords, the attributes by key, then the resource by key.
+var (
+	spanFields = []string{"name", "component", "kind", "status", "duration", "trace", "flag", "k", "n", "none", "resource"}
+	logFields  = []string{"body", "source", "severity", "severity text", "trace", "flag", "k", "n", "none"}
+)
+
+// conditions draws a few conditions, each on a field of its own, joined in
+// the order of the fields. given has conditions that must be there.
+func conditions(t *rapid.T, k query.Kind, given map[string]query.Pred) query.Pred {
+	fields := spanFields
+	if k == query.KindLog {
+		fields = logFields
+	}
+	drawn := map[string]query.Pred{}
+	for range pick(t, "conditions", []int{1, 1, 1, 2, 2, 3}) {
+		f := pick(t, "field", fields)
+		drawn[f] = matcher(t, k, f, 2)
+	}
+	for f, p := range given {
+		drawn[f] = p
+	}
+	var out query.Pred
+	for _, f := range fields {
+		switch p := drawn[f]; {
+		case p == nil:
+		case out == nil:
+			out = p
+		default:
+			out = query.PAnd{L: out, R: p}
 		}
-		return cmp(t, k, local)
 	}
-	switch rapid.IntRange(0, 2).Draw(t, "connective") {
+	return out
+}
+
+// matcher draws a condition on one field: a comparison, exists(), or a few
+// of them under ~, & and |.
+func matcher(t *rapid.T, k query.Kind, field string, depth int) query.Pred {
+	if depth == 0 || chance(t, "comparison", 60) {
+		if field == "none" || chance(t, "exists", 10) {
+			return query.Exists{Field: fieldOf(k, field)}
+		}
+		return cmp(t, k, field)
+	}
+	switch rapid.IntRange(0, 3).Draw(t, "connective") {
 	case 0:
-		return query.PNot{P: pred(t, k, depth-1, local)}
+		return query.PAnd{L: matcher(t, k, field, depth-1), R: matcher(t, k, field, depth-1)}
 	case 1:
-		return query.PAnd{L: pred(t, k, depth-1, local), R: pred(t, k, depth-1, local)}
+		return query.POr{L: matcher(t, k, field, depth-1), R: matcher(t, k, field, depth-1)}
 	}
-	return query.POr{L: pred(t, k, depth-1, local), R: pred(t, k, depth-1, local)}
+	m := matcher(t, k, field, depth-1)
+	if not, ok := m.(query.PNot); ok {
+		return not.P // ~~m is m
+	}
+	return query.PNot{P: m}
 }
 
 var (
-	eqOps     = []query.Op{query.Eq, query.Eq, query.Ne}
-	stringOps = []query.Op{query.Eq, query.Eq, query.Ne, query.Re, query.Re, query.NRe, query.Contains, query.Contains, query.Lt, query.Ge}
-	numberOps = []query.Op{query.Eq, query.Ne, query.Gt, query.Ge, query.Lt, query.Le}
+	countOps  = []query.Op{query.Eq, query.Ge, query.Le}
+	stringOps = []query.Op{query.Eq, query.Eq, query.Eq, query.Re, query.Re, query.Contains, query.Contains, query.Lt, query.Ge}
+	numberOps = []query.Op{query.Eq, query.Eq, query.Gt, query.Ge, query.Lt, query.Le}
 )
 
 func str(s string) query.Value   { return query.Value{Kind: query.String, S: s} }
 func ident(s string) query.Value { return query.Value{Kind: query.Ident, S: s} }
 
-// text draws a comparison of a string field: =, != and the orders take a
-// value, =~ and !~ a pattern over the values, *= a part of one.
+// text draws a comparison of a string field: equal and the orders take a
+// value, a match a pattern over the values, contains a part of one.
 func text(t *rapid.T, f query.Field, values []string) *query.Cmp {
 	op := pick(t, "string op", stringOps)
 	v := pick(t, "string", values)
 	switch op {
-	case query.Re, query.NRe:
+	case query.Re:
 		v = pick(t, "pattern", []string{v, v + ".*", ".*", values[0] + "|" + v, "[a-z]+"})
 	case query.Contains:
 		v = v[:1+rapid.IntRange(0, len(v)-1).Draw(t, "part")]
@@ -465,110 +514,86 @@ func number(t *rapid.T) query.Value {
 	return query.Value{Kind: query.Int, I: int64(rapid.IntRange(0, 3).Draw(t, "int"))}
 }
 
-func cmp(t *rapid.T, k query.Kind, local bool) *query.Cmp {
-	scope := k.String()
-	in := func(name string) query.Field { return query.Field{Scope: scope, Intrinsic: true, Name: name} }
-	at := func(name string) query.Field { return query.Field{Scope: scope, Name: name} }
-	traceID := query.Field{Scope: "trace", Intrinsic: true, Name: "id"}
-
-	fields := []string{"k", "n", "flag", "mixed", "trace"}
-	if !local {
-		// The trace's duration is not something one record knows.
-		fields = append(fields, "trace duration")
-	}
-	if k == query.KindSpan {
-		fields = append(fields, "name", "name", "component", "status", "status", "kind", "id", "parent", "resource", "duration")
-	} else {
-		fields = append(fields, "body", "body", "source", "source", "severity", "severity text")
-	}
-	name := pick(t, "field", fields)
+// fieldOf is a field of the vocabulary by its name in spanFields or
+// logFields.
+func fieldOf(k query.Kind, name string) query.Field {
 	switch name {
+	case "flag", "k", "n", "none":
+		return query.Field{Scope: k.String(), Name: name}
+	case "trace":
+		return query.Field{Scope: "trace", Intrinsic: true, Name: "id"}
+	case "resource":
+		return query.Field{Scope: "resource", Name: "svc"}
+	}
+	return query.Field{Scope: k.String(), Intrinsic: true, Name: strings.ReplaceAll(name, " ", "_")}
+}
+
+// cmp draws a comparison on the field.
+func cmp(t *rapid.T, k query.Kind, field string) *query.Cmp {
+	f := fieldOf(k, field)
+	switch field {
 	case "k":
-		return text(t, at("k"), strs)
+		if chance(t, "number against k", 15) {
+			// A literal of a type the attribute usually is not.
+			return &query.Cmp{Field: f, Op: pick(t, "number op", numberOps), Value: number(t)}
+		}
+		return text(t, f, strs)
 	case "n":
-		return &query.Cmp{Field: at("n"), Op: pick(t, "number op", numberOps), Value: number(t)}
+		if chance(t, "text against n", 15) {
+			return text(t, f, []string{"2", "1"})
+		}
+		return &query.Cmp{Field: f, Op: pick(t, "number op", numberOps), Value: number(t)}
 	case "flag":
-		return &query.Cmp{Field: at("flag"), Op: pick(t, "bool op", eqOps), Value: query.Value{Kind: query.Bool, B: rapid.Bool().Draw(t, "bool")}}
-	case "mixed":
-		// A literal of a type the attribute usually is not.
-		if rapid.Bool().Draw(t, "number against k") {
-			return &query.Cmp{Field: at("k"), Op: pick(t, "number op", numberOps), Value: number(t)}
-		}
-		return text(t, at("n"), []string{"2", "1"})
-	case "duration", "trace duration":
-		f := in("duration")
-		if strings.HasPrefix(name, "trace") {
-			f = query.Field{Scope: "trace", Intrinsic: true, Name: "duration"}
-		}
+		return &query.Cmp{Field: f, Op: query.Eq, Value: query.Value{Kind: query.Bool, B: rapid.Bool().Draw(t, "bool")}}
+	case "duration":
 		took := pick(t, "duration", []time.Duration{50 * time.Millisecond, 300 * time.Millisecond, time.Second})
 		return &query.Cmp{Field: f, Op: pick(t, "number op", numberOps), Value: query.Value{Kind: query.Duration, I: int64(took)}}
 	case "trace":
-		return &query.Cmp{Field: traceID, Op: pick(t, "id op", eqOps), Value: str(pick(t, "trace id", append([]string{StandInTrace}, traceIDs...)))}
+		return &query.Cmp{Field: f, Op: query.Eq, Value: str(pick(t, "trace id", append([]string{StandInTrace}, traceIDs...)))}
 	case "name":
-		return text(t, in("name"), names)
+		return text(t, f, names)
 	case "component":
-		return text(t, in("component"), components)
+		return text(t, f, components)
 	case "status":
-		return &query.Cmp{Field: in("status"), Op: pick(t, "enum op", eqOps), Value: ident(pick(t, "status", []string{"unset", "ok", "error"}))}
+		return &query.Cmp{Field: f, Op: query.Eq, Value: ident(pick(t, "status", []string{"unset", "ok", "error"}))}
 	case "kind":
-		return &query.Cmp{Field: in("kind"), Op: pick(t, "enum op", eqOps), Value: ident(pick(t, "kind", []string{"unspecified", "internal", "server", "client", "producer"}))}
-	case "id":
-		return &query.Cmp{Field: in("id"), Op: pick(t, "id op", eqOps), Value: str(pick(t, "span id", spanIDs))}
-	case "parent":
-		return &query.Cmp{Field: in("parent_id"), Op: pick(t, "id op", eqOps), Value: str(pick(t, "parent id", append([]string{UnknownParent}, spanIDs...)))}
+		return &query.Cmp{Field: f, Op: query.Eq, Value: ident(pick(t, "kind", []string{"unspecified", "internal", "server", "client", "producer"}))}
 	case "resource":
-		return text(t, query.Field{Scope: "resource", Name: "svc"}, strs)
+		return text(t, f, strs)
 	case "body":
-		c := text(t, in("body"), bodies)
-		if c.Op == query.Eq || c.Op == query.Ne {
+		c := text(t, f, bodies)
+		if c.Op == query.Eq {
 			// A body ends in its log's ID, so only a part of it can match.
 			c.Op = query.Contains
 		}
 		return c
 	case "source":
-		return &query.Cmp{Field: in("source"), Op: pick(t, "enum op", eqOps), Value: ident(pick(t, "source", []string{"stdout", "stderr", "otlp"}))}
+		return &query.Cmp{Field: f, Op: query.Eq, Value: ident(pick(t, "source", []string{"stdout", "stderr", "otlp"}))}
 	case "severity":
 		v := query.Value{Kind: query.Int, I: pick(t, "severity", []int64{9, 10, 17})}
 		if chance(t, "float severity", 20) {
 			v = query.Value{Kind: query.Float, F: 9.5}
 		}
-		return &query.Cmp{Field: in("severity"), Op: pick(t, "number op", numberOps), Value: v}
+		return &query.Cmp{Field: f, Op: pick(t, "number op", numberOps), Value: v}
 	}
-	return text(t, in("severity_text"), sevTexts[1:])
+	return text(t, f, sevTexts[1:])
 }
 
 // SameQuery reports whether two queries are the same tree.
 func SameQuery(a, b query.Expr) bool {
+	if reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
 	switch a := a.(type) {
 	case query.Select:
-		b, ok := b.(query.Select)
-		return ok && a.Kind == b.Kind && samePred(a.Pred, b.Pred)
-	case query.Both:
-		b, ok := b.(query.Both)
-		return ok && SameQuery(a.L, b.L) && SameQuery(a.R, b.R)
-	case query.Either:
-		b, ok := b.(query.Either)
-		return ok && SameQuery(a.L, b.L) && SameQuery(a.R, b.R)
-	case query.Inter:
-		b, ok := b.(query.Inter)
-		return ok && SameQuery(a.L, b.L) && SameQuery(a.R, b.R)
-	case query.Not:
-		b, ok := b.(query.Not)
-		return ok && SameQuery(a.X, b.X)
-	case query.Child:
-		b, ok := b.(query.Child)
-		return ok && SameQuery(a.Parent, b.Parent) && SameQuery(a.Kid, b.Kid)
-	case query.Desc:
-		b, ok := b.(query.Desc)
-		return ok && SameQuery(a.Anc, b.Anc) && SameQuery(a.Kid, b.Kid)
-	case query.After:
-		b, ok := b.(query.After)
-		return ok && SameQuery(a.Prev, b.Prev) && SameQuery(a.Next, b.Next)
+		b := b.(query.Select)
+		return a.Kind == b.Kind && samePred(a.Pred, b.Pred)
 	case query.Count:
-		b, ok := b.(query.Count)
-		return ok && a.Op == b.Op && a.N == b.N && SameQuery(a.X, b.X)
+		if b := b.(query.Count); a.Op != b.Op || a.N != b.N {
+			return false
+		}
 	}
-	return false
+	return slices.EqualFunc(query.Parts(a), query.Parts(b), SameQuery)
 }
 
 func sameValue(a, b query.Value) bool {
@@ -614,62 +639,31 @@ func samePred(a, b query.Pred) bool {
 	return false
 }
 
-// NegatesLogs reports whether e has ! over a selection of logs.
+// NegatesLogs reports whether e has ~ over a selection of logs.
 func NegatesLogs(e query.Expr) bool {
-	switch e := e.(type) {
-	case query.Not:
-		if k, ok := query.RecordLocal(e.X); ok && k == query.KindLog {
+	if not, ok := e.(query.Not); ok {
+		if k, ok := query.RecordLocal(not.X); ok && k == query.KindLog {
 			return true
 		}
-		return NegatesLogs(e.X)
-	case query.Both:
-		return NegatesLogs(e.L) || NegatesLogs(e.R)
-	case query.Either:
-		return NegatesLogs(e.L) || NegatesLogs(e.R)
-	case query.Inter:
-		return NegatesLogs(e.L) || NegatesLogs(e.R)
-	case query.Child:
-		return NegatesLogs(e.Parent) || NegatesLogs(e.Kid)
-	case query.Desc:
-		return NegatesLogs(e.Anc) || NegatesLogs(e.Kid)
-	case query.After:
-		return NegatesLogs(e.Prev) || NegatesLogs(e.Next)
-	case query.Count:
-		return NegatesLogs(e.X)
 	}
-	return false
+	return slices.ContainsFunc(query.Parts(e), NegatesLogs)
 }
 
-// IntersectsLogs reports whether e has & between two selections of logs.
-// Such a query keeps the logs in both, but also every span that has a log
-// of each, so it can select spans and no logs.
+// IntersectsLogs reports whether e has & between two selections of logs, or
+// between, which has such an &. Such a query keeps the logs in both, but
+// also every span that has a log of each, so it can select spans and no
+// logs.
 func IntersectsLogs(e query.Expr) bool {
-	switch e := e.(type) {
-	case query.Inter:
+	if _, ok := e.(query.Inter); ok {
 		if k, ok := query.RecordLocal(e); ok && k == query.KindLog {
 			return true
 		}
-		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
-	case query.Not:
-		return IntersectsLogs(e.X)
-	case query.Both:
-		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
-	case query.Either:
-		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
-	case query.Child:
-		return IntersectsLogs(e.Parent) || IntersectsLogs(e.Kid)
-	case query.Desc:
-		return IntersectsLogs(e.Anc) || IntersectsLogs(e.Kid)
-	case query.After:
-		return IntersectsLogs(e.Prev) || IntersectsLogs(e.Next)
-	case query.Count:
-		return IntersectsLogs(e.X)
 	}
-	return false
+	return slices.ContainsFunc(query.Parts(e), IntersectsLogs)
 }
 
 // WithValue is sel with the variable name written out as the value v:
-// field = $x becomes field = v, and arithmetic on $x becomes arithmetic on
+// a field equal to var("x") equals v, and arithmetic on var("x") becomes arithmetic on
 // v. Arithmetic on a value that is not a number has no result, so that
 // comparison becomes one that never holds.
 func WithValue(sel query.Select, name string, v domain.Value) query.Select {

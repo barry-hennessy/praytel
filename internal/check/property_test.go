@@ -30,8 +30,8 @@ func TestPropertyWithAVariable(t *testing.T) {
 	run("a", 2, 4)
 	run("b", 7, 14)
 	property := plan.Check{Kind: plan.CheckEvery, Name: "doubles",
-		Anchor: `span{ span.test.name = "TestDouble" && span.input = $x }`,
-		Select: `span{ span.output = $x * 2 }`}
+		Anchor: `span(attrs = {"input": var("x"), "test.name": "TestDouble"})`,
+		Select: `span(attrs = {"output": var("x") * 2})`}
 
 	v, lines := judge(t, property, f)
 	if v.Outcome() != check.Pass {
@@ -57,10 +57,34 @@ func TestNPlusOne(t *testing.T) {
 		f.Apply(domain.SpanParentLinked{TraceID: "t", SpanID: id, ParentSpanID: "r"})
 	}
 	c := plan.Check{Kind: plan.CheckEvery, Name: "n+1",
-		Anchor: `span{ span:kind = server }`, Select: `span{ span.db.system = "postgresql" }`,
+		Anchor: `span(kind = "server")`, Select: `span(attrs = {"db.system": "postgresql"})`,
 		Count: &plan.Count{Op: "at_most", N: 3}}
 	v, lines := judge(t, c, f)
 	if v.Outcome() != check.Fail || !strings.Contains(strings.Join(lines, "\n"), "GET /orders (r) has 4") {
 		t.Fatalf("%s\n%s", v.Outcome(), strings.Join(lines, "\n"))
+	}
+}
+
+// An anchor inside has can use the variables of every's anchor.
+func TestAnAnchorSeesTheVariables(t *testing.T) {
+	c := plan.Check{Kind: plan.CheckEvery, Anchor: `span(name = "Orders.Create", attrs = {"order.id": var("o")})`,
+		Select: `span(name = "Orders.Place", attrs = {"items": ge(1), "of": ~eq(var("o"))}) >> span(name = "Gateway.Charge")`}
+	_, lines := judge(t, c, orders())
+	if report := strings.Join(lines, "\n"); strings.Contains(report, "never exercised") {
+		t.Fatalf("report:\n%s", report)
+	}
+	c = plan.Check{Kind: plan.CheckEvery, Anchor: `span(attrs = {"items": var("n")})`,
+		Select: `span(name = "Orders.Place", attrs = {"items": var("n") * 2}) >> span()`}
+	_, lines = judge(t, c, orders())
+	report := strings.Join(lines, "\n")
+	for _, want := range []string{"never exercised", `attrs["items"]: want var("n") * 2 = 2, got 1`} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("report lacks %q:\n%s", want, report)
+		}
+	}
+	c.Select = `span(attrs = {"items": var("n") * 1}) >> span(name = "Gateway.Charge")`
+	_, lines = judge(t, c, orders())
+	if report := strings.Join(lines, "\n"); strings.Contains(report, "never exercised") {
+		t.Fatalf("report:\n%s", report)
 	}
 }

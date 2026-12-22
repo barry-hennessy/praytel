@@ -7,7 +7,7 @@ import (
 	sl "go.starlark.net/starlark"
 
 	"github.com/barry-hennessy/praytel/internal/plan"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // A check is a call at the top level of a script (or in a function it
@@ -26,63 +26,62 @@ func checkOutput(c plan.Check) plan.Output {
 }
 
 // declare adds a check to the plan of the script running on th.
-func declare(th *sl.Thread, name string, c plan.Check) (*located, error) {
-	comp, ok := th.Local(collectorKey).(*compiler)
-	if !ok {
+func (c *compiler) declare(th *sl.Thread, name string, spec plan.Check) (sl.Value, error) {
+	if th.Local(collectorKey) == nil {
 		return nil, fmt.Errorf("%s: a module cannot declare checks while it loads", name)
 	}
-	l := &located{out: checkOutput(c), pos: th.CallFrame(1).Pos}
-	comp.outputs = append(comp.outputs, l)
-	return l, nil
+	l := &located{out: checkOutput(spec), pos: th.CallFrame(1).Pos}
+	c.outputs = append(c.outputs, l)
+	return &check{env: c.env, spec: spec, decl: l}, nil
 }
 
-func statement(kind, args string, given string) string {
-	if given != "" {
-		return given
+// named gives c its name: the one it was given, or else its statement.
+func named(c plan.Check, given string) plan.Check {
+	if c.Name = given; given == "" {
+		c.Name = statement(c)
 	}
-	return kind + "(" + args + ")"
+	return c
 }
 
 // never(s, name = "") and some(s, name = "").
-func neverSomeFn(kind string) builtinFn {
+func (c *compiler) neverSomeFn(kind string) builtinFn {
 	return func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 		var v sl.Value
 		var name string
 		if err := sl.UnpackArgs(b.Name(), args, kwargs, "selection", &v, "name?", &name); err != nil {
 			return nil, err
 		}
-		e, err := asSelection(v)
+		e, err := c.env.Of(b.Name(), v)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", b.Name(), err)
+			return nil, err
 		}
-		q := query.Format(e)
-		_, err = declare(th, b.Name(), plan.Check{Kind: kind, Select: q, Name: statement(kind, q, name)})
-		return sl.None, err
+		return c.declare(th, b.Name(), named(plan.Check{Kind: kind, Select: selection.Format(e)}, name))
 	}
 }
 
-// count is at_least(n, s), at_most(n, s) or exactly(n, s). On its own it
-// is a check over the whole run; given to every(has = ...), it bounds the
-// items below each anchor instead, and every takes it over.
-type count struct {
-	op   string
-	n    int
-	sel  query.Expr
-	name string
-	decl *located
+// check is a check that the script declared, as a value. A script has no
+// use for one, except a count: at_least(n, s), at_most(n, s) and
+// exactly(n, s) are checks over the whole run on their own, but given to
+// every(has = ...) one bounds the items below each anchor instead, and every
+// takes it over.
+type check struct {
+	env  *selection.Env
+	spec plan.Check
+	decl *located // nil in a module
 }
 
-func (c *count) String() string        { return c.statement() }
-func (c *count) Type() string          { return "count" }
-func (c *count) Freeze()               {}
-func (c *count) Truth() sl.Bool        { return sl.True }
-func (c *count) Hash() (uint32, error) { return 0, errors.New("unhashable: count") }
+func (c *check) String() string        { return formatCheck(c.spec) }
+func (c *check) Type() string          { return "check" }
+func (c *check) Freeze()               {}
+func (c *check) Hash() (uint32, error) { return 0, errors.New("unhashable: check") }
 
-func (c *count) statement() string {
-	return fmt.Sprintf("%s(%d, %s)", c.op, c.n, query.Format(c.sel))
+// Truth is asked by and, or, not and if, which do not work on a check.
+func (c *check) Truth() sl.Bool {
+	c.env.UsedAsBool("check", c.String())
+	return sl.True
 }
 
-func countFn(op string) builtinFn {
+func (c *compiler) countFn(op string) builtinFn {
 	return func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 		var n int
 		var v sl.Value
@@ -93,54 +92,68 @@ func countFn(op string) builtinFn {
 		if n < 0 {
 			return nil, fmt.Errorf("%s: a count cannot be negative", b.Name())
 		}
-		e, err := asSelection(v)
+		e, err := c.env.Of(b.Name(), v)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", b.Name(), err)
+			return nil, err
 		}
-		c := &count{op: op, n: n, sel: e, name: name}
-		if _, ok := th.Local(collectorKey).(*compiler); ok {
-			// Declared now, so it holds its place among the checks; every()
-			// takes it back if it is given there.
-			c.decl, _ = declare(th, b.Name(), plan.Check{
-				Kind:   plan.CheckCount,
-				Select: query.Format(e),
-				Count:  &plan.Count{Op: op, N: n},
-				Name:   statement(op, fmt.Sprintf("%d, %s", n, query.Format(e)), name),
-			})
+		spec := named(plan.Check{
+			Kind:   plan.CheckCount,
+			Select: selection.Format(e),
+			Count:  &plan.Count{Op: op, N: n},
+		}, name)
+		if th.Local(collectorKey) == nil {
+			// A module can make one for a function to give to every().
+			return &check{env: c.env, spec: spec}, nil
 		}
-		return c, nil
+		// Declared now, so it holds its place among the checks; every()
+		// takes it back if it is given there.
+		return c.declare(th, b.Name(), spec)
 	}
 }
 
 // every(anchor, has = s or count, name = "").
-func everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+func (comp *compiler) everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
 	var av, hv sl.Value
 	var name string
 	if err := sl.UnpackArgs(b.Name(), args, kwargs, "anchor", &av, "has", &hv, "name?", &name); err != nil {
 		return nil, err
 	}
-	anchor, err := asSelection(av)
+	anchor, err := comp.env.Of(b.Name()+": anchor", av)
 	if err != nil {
-		return nil, fmt.Errorf("%s: anchor: %w", b.Name(), err)
+		return nil, err
 	}
-	c := plan.Check{Kind: plan.CheckEvery, Anchor: query.Format(anchor)}
-	var has string
-	if cv, ok := hv.(*count); ok {
-		if cv.decl != nil {
-			cv.decl.taken = true
+	c := plan.Check{Kind: plan.CheckEvery, Anchor: selection.Format(anchor)}
+	if n, ok := hv.(*check); ok && n.spec.Count != nil && n.spec.Kind == plan.CheckCount {
+		if n.decl != nil {
+			n.decl.taken = true
 		}
-		c.Select = query.Format(cv.sel)
-		c.Count = &plan.Count{Op: cv.op, N: cv.n}
-		has = cv.statement()
+		c.Select, c.Count = n.spec.Select, n.spec.Count
 	} else {
-		sel, err := asSelection(hv)
+		sel, err := comp.env.Of(b.Name()+": has", hv)
 		if err != nil {
-			return nil, fmt.Errorf("%s: has: %w", b.Name(), err)
+			return nil, err
 		}
-		c.Select = query.Format(sel)
-		has = c.Select
+		c.Select = selection.Format(sel)
 	}
-	c.Name = statement("every", c.Anchor+", has = "+has, name)
-	_, err = declare(th, b.Name(), c)
-	return sl.None, err
+	return comp.declare(th, b.Name(), named(c, name))
+}
+
+// always(a, s, name = ""): each item of a is also in s. It is
+// never(a & ~s) with a as the anchor.
+func (comp *compiler) alwaysFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+	var av, sv sl.Value
+	var name string
+	if err := sl.UnpackArgs(b.Name(), args, kwargs, "anchor", &av, "selection", &sv, "name?", &name); err != nil {
+		return nil, err
+	}
+	anchor, err := comp.env.Of(b.Name()+": anchor", av)
+	if err != nil {
+		return nil, err
+	}
+	sel, err := comp.env.Of(b.Name(), sv)
+	if err != nil {
+		return nil, err
+	}
+	c := plan.Check{Kind: plan.CheckAlways, Anchor: selection.Format(anchor), Select: selection.Format(sel)}
+	return comp.declare(th, b.Name(), named(c, name))
 }

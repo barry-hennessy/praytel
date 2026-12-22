@@ -12,6 +12,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // These are property tests: each states a law of the query language and
@@ -105,10 +106,10 @@ func aRunAndTwoQueries(t *rapid.T) aRunAndQueries {
 func aRunAndAQueryOneLogDecides(t *rapid.T) aRunAndQueries {
 	q := proptest.QueryOneLogDecides(t)
 	if proptest.NegatesLogs(q) {
-		// Open question: !log{…} evaluates to spans, but one log at a
+		// Open question: ~log(...) evaluates to spans, but one log at a
 		// time it means the logs that do not match. Until that is
 		// decided the two forms are known to differ; then drop this.
-		t.Skip("!log{…}: semantics not decided")
+		t.Skip("~log(...): semantics not decided")
 	}
 	return aRunAndQueries{world: drawWorld(t), a: q}
 }
@@ -157,27 +158,11 @@ func (g aRunAndQueries) spansMatching(q query.Expr) map[string]map[string]bool {
 // broken fails the test: the law does not hold in the trace.
 func (g aRunAndQueries) broken(t *rapid.T, trace, format string, args ...any) {
 	t.Helper()
-	queries := "A = " + query.Format(g.a)
+	queries := "A = " + selection.Format(g.a)
 	if g.b != nil {
-		queries += "\nB = " + query.Format(g.b)
+		queries += "\nB = " + selection.Format(g.b)
 	}
 	g.failf(t, "in trace %s: "+format+"\n%s", append(append([]any{trace}, args...), queries)...)
-}
-
-// "Format is the canonical text": a query prints as text that parses back
-// to the same query.
-func TestPropAQueryPrintsAsTextThatParsesBackToIt(t *testing.T) {
-	proptest.Check(t, proptest.AnyQuery, func(t *rapid.T, q query.Expr) {
-		text := query.Format(q)
-		back, err := query.Parse(text)
-
-		if err != nil {
-			t.Fatalf("%s does not parse: %v", text, err)
-		}
-		if !proptest.SameQuery(q, back) {
-			t.Fatalf("%s parsed to another query, which prints as %s", text, query.Format(back))
-		}
-	})
 }
 
 // Rule 4 lets the stream take a query "one log record decides". The
@@ -299,7 +284,7 @@ func TestPropBelowSelectsFromTheRightSideAndIncludesChildren(t *testing.T) {
 func aSelectionAndANarrowerOne(t *rapid.T) aRunAndQueries {
 	kind := rapid.SampledFrom([]query.Kind{query.KindSpan, query.KindLog}).Draw(t, "kind")
 	wide := proptest.Selection(t, kind)
-	further := proptest.Pred(t, kind, 1)
+	further := proptest.Pred(t, kind)
 	narrow := query.Select{Kind: kind, Pred: further}
 	if wide.Pred != nil {
 		narrow.Pred = query.PAnd{L: wide.Pred, R: further}
@@ -307,8 +292,8 @@ func aSelectionAndANarrowerOne(t *rapid.T) aRunAndQueries {
 	return aRunAndQueries{world: drawWorld(t), a: wide, b: narrow}
 }
 
-// Inside the braces, && adds a condition, and a further condition never
-// selects more.
+// Each argument of a selector adds a condition, and a further condition
+// never selects more.
 func TestPropAFurtherConditionNeverSelectsMore(t *testing.T) {
 	proptest.Check(t, aSelectionAndANarrowerOne, func(t *rapid.T, g aRunAndQueries) {
 		wide := g.selects(g.a)
@@ -350,8 +335,8 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 				s.unknownParent = s.unknownParent || ev.ParentSpanID == proptest.UnknownParent
 			}
 		}
-		for _, op := range []string{" && ", " || ", " & ", "!", " > ", " >> ", " ~> ", "count(", "duration", "log{", "=~", "*=", "exists("} {
-			s.ops[op] = strings.Contains(query.Format(e), op)
+		for _, op := range []string{"both(", " | ", " & ", "~", ".child_of(", " >> ", ".after(", " << ", ".before(", "within(", "path(", "between(", "count(", "duration", "log(", "match(", "contains(", "exists("} {
+			s.ops[op] = strings.Contains(selection.Format(e), op)
 		}
 		return s
 	})
@@ -377,9 +362,9 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 	atLeast := map[string]int{
 		"selected something": n * 30 / 100, "selected logs": n * 8 / 100, "has logs": n * 80 / 100,
 		"stand-in span": n * 30 / 100, "log on a missing span": n * 10 / 100, "unknown parent": n * 10 / 100,
-		" && ": n / 20, " || ": n / 20, " & ": n / 20, "!": n / 20, " > ": n / 20, " >> ": n / 20,
-		" ~> ": n / 40, "count(": n / 40, "duration": n / 20,
-		"log{": n / 5, "=~": n / 40, "*=": n / 40, "exists(": n / 20,
+		"both(": n / 40, " | ": n / 20, " & ": n / 20, "~": n / 20, ".child_of(": n / 20, " >> ": n / 20,
+		".after(": n / 40, " << ": n / 40, ".before(": n / 80, "within(": n / 80, "path(": n / 80, "between(": n / 80, "count(": n / 40, "duration": n / 40,
+		"log(": n / 5, "match(": n / 40, "contains(": n / 40, "exists(": n / 20,
 	}
 	for name, min := range atLeast {
 		if count[name] < min {
@@ -389,7 +374,7 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 	t.Logf("of %d cases: %v", n, count)
 }
 
-// "A ~> B (B with an earlier sibling in A)": it selects from B only.
+// B.after(A), "B with an earlier sibling in A": it selects from B only.
 func TestPropAfterSelectsFromTheRightSide(t *testing.T) {
 	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
 		b := g.selects(g.b)
@@ -397,7 +382,7 @@ func TestPropAfterSelectsFromTheRightSide(t *testing.T) {
 
 		for trace := range g.traces {
 			if !within(afterA[trace], b[trace]) {
-				g.broken(t, trace, "A ~> B has an item B lacks\nA ~> B: %s\nB: %s", show(afterA[trace]), show(b[trace]))
+				g.broken(t, trace, "B.after(A) has an item B lacks\nB.after(A): %s\nB: %s", show(afterA[trace]), show(b[trace]))
 			}
 		}
 	})
@@ -455,13 +440,14 @@ func TestPropAVariableThatValidationAcceptsIsAlwaysBound(t *testing.T) {
 
 		if len(comparedUnbound) > 0 {
 			t.Fatalf("%s passes validation, but evaluating it compared with unbound %v\nevents:\n%s",
-				query.Format(g.a), comparedUnbound, proptest.Describe(g.events))
+				selection.Format(g.a), comparedUnbound, proptest.Describe(g.events))
 		}
 	})
 }
 
 // aRunAndABoundVariable is a run and a query whose anchor binds a
-// variable that the other side uses: span{ n = $x } >> span{ k = $x * 2 }.
+// variable that the other side uses: span(attrs = {"n": var("x")}) >>
+// span(attrs = {"k": var("x") * 2}).
 type aRunAndABoundVariable struct {
 	aRunAndQueries // A is the query
 	bound          proptest.BoundQuery
@@ -473,7 +459,7 @@ func anyRunAndBoundVariable(t *rapid.T) aRunAndABoundVariable {
 		t.Fatal(err)
 	}
 	if err := query.CheckVars(b.Expr); err != nil {
-		t.Fatalf("%s: %v", query.Format(b.Expr), err)
+		t.Fatalf("%s: %v", selection.Format(b.Expr), err)
 	}
 	return aRunAndABoundVariable{aRunAndQueries: aRunAndQueries{world: drawWorld(t), a: b.Expr}, bound: b}
 }
@@ -550,18 +536,4 @@ func TestPropVariableGeneratorIsNotVacuous(t *testing.T) {
 		t.Errorf("of %d queries, %d have variables: %d accepted, %d rejected", n, with, accepted, rejected)
 	}
 	t.Logf("of %d queries, %d have variables: %d accepted, %d rejected", n, with, accepted, rejected)
-}
-
-// A selection that reads the trace's duration is not one a single record
-// decides: the stream, which has only the record, must not take it.
-func TestTraceDurationNeedsTheTrace(t *testing.T) {
-	for _, src := range []string{`span{ trace:duration > 1s }`, `log{ log:body *= "x" && trace:duration > 1s }`, `!log{ trace:duration < 1s }`} {
-		e, err := query.Parse(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, local := query.RecordLocal(e); local {
-			t.Fatalf("RecordLocal(%s) is true", src)
-		}
-	}
 }
