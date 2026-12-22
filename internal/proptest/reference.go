@@ -109,6 +109,51 @@ func earlierSibling(a, sp *projection.Span) bool {
 	return a != sp && a.ParentID == sp.ParentID && !a.Start.IsZero() && a.Start.Before(sp.Start)
 }
 
+// refLongForm is the query that a shorthand stands for.
+func refLongForm(e query.Expr) (query.Expr, bool) {
+	all := query.Select{Kind: query.KindSpan}
+	switch e := e.(type) {
+	case query.Within:
+		return query.Either{L: e.X, R: query.Desc{Anc: e.X, Kid: all}}, true
+	case query.Between:
+		from := query.Either{L: e.From, R: query.Desc{Anc: e.From, Kid: all}}
+		to := query.Either{L: e.To, R: query.Above{X: all, Below: e.To}}
+		return query.Inter{L: from, R: to}, true
+	}
+	return nil, false
+}
+
+// upper is a relation that selects from its anchor: an item of x is kept if
+// some span of other stands in rel to the item's span. The item gives the
+// variables.
+type upper struct {
+	x, other query.Expr
+	rel      func(w refTrace, sp, other *projection.Span) bool
+}
+
+func upperOf(e query.Expr) (upper, bool) {
+	switch e := e.(type) {
+	case query.Above:
+		return upper{e.X, e.Below, func(w refTrace, sp, o *projection.Span) bool { return w.above(sp, o) }}, true
+	case query.Before:
+		return upper{e.X, e.Later, func(_ refTrace, sp, o *projection.Span) bool { return earlierSibling(sp, o) }}, true
+	}
+	return upper{}, false
+}
+
+func (w refTrace) keepsUpper(u upper, sp *projection.Span, env refEnv) bool {
+	inner, ok := w.anchor(u.x, sp, env)
+	if !ok {
+		return false
+	}
+	for _, o := range w.spans {
+		if u.rel(w, sp, o) && w.hasSpan(u.other, o, inner) {
+			return true
+		}
+	}
+	return false
+}
+
 // relation is a structure operator: one side is selected from, and an item
 // of it is kept if some span of the other side, the anchor, stands in rel
 // to the item's span.
@@ -159,6 +204,12 @@ func (w refTrace) hasSpan(e query.Expr, sp *projection.Span, env refEnv) bool {
 	if r, ok := relationOf(e); ok {
 		return w.holds(r, sp, env, func(inner refEnv) bool { return w.hasSpan(r.from, sp, inner) })
 	}
+	if long, ok := refLongForm(e); ok {
+		return w.hasSpan(long, sp, env)
+	}
+	if u, ok := upperOf(e); ok {
+		return w.keepsUpper(u, sp, env)
+	}
 	switch e := e.(type) {
 	case query.Select:
 		if e.Kind == query.KindSpan {
@@ -192,6 +243,13 @@ func (w refTrace) hasLog(e query.Expr, l *projection.Log, env refEnv) bool {
 		return sp != nil && w.holds(r, sp, env, func(inner refEnv) bool {
 			return w.hasSpan(r.from, sp, inner) && w.hasLog(r.from, l, inner)
 		})
+	}
+	if long, ok := refLongForm(e); ok {
+		return w.hasLog(long, l, env)
+	}
+	if u, ok := upperOf(e); ok {
+		sp := w.span(l.SpanID)
+		return sp != nil && w.hasLog(u.x, l, env) && w.keepsUpper(u, sp, env)
 	}
 	switch e := e.(type) {
 	case query.Select:

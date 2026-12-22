@@ -88,6 +88,13 @@ var evalCases = []struct {
 	{"after", query.After{Prev: named("op0"), Next: named("op1")}, []string{wide}},
 	// The lower side is evaluated once for each span of the upper side.
 	{"desc-var", query.Desc{Anc: withK("anchor"), Kid: withK("op2")}, []string{wide}},
+	{"above", query.Above{X: named("op1"), Below: named("anchor")}, []string{wide, deep}},
+	{"before", query.Before{X: named("op0"), Later: named("op1")}, []string{wide}},
+	{"within", query.Within{X: named("anchor")}, []string{wide, deep}},
+	{"between", query.Between{From: named("anchor"), To: named("op1")}, []string{deep}},
+	// The lower side, and the walk up from it, once for each span of the
+	// upper side.
+	{"above-var", query.Above{X: withK("anchor"), Below: withK("op2")}, []string{wide}},
 }
 
 // BenchmarkEval indexes one trace and evaluates a query over it. The cost of

@@ -335,7 +335,7 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 				s.unknownParent = s.unknownParent || ev.ParentSpanID == proptest.UnknownParent
 			}
 		}
-		for _, op := range []string{"both(", " | ", " & ", "~", ".child_of(", " >> ", ".after(", "count(", "duration", "log(", "match(", "contains(", "exists("} {
+		for _, op := range []string{"both(", " | ", " & ", "~", ".child_of(", " >> ", ".after(", " << ", ".before(", "within(", "between(", "count(", "duration", "log(", "match(", "contains(", "exists("} {
 			s.ops[op] = strings.Contains(selection.Format(e), op)
 		}
 		return s
@@ -363,7 +363,7 @@ func TestPropGeneratorsAreNotVacuous(t *testing.T) {
 		"selected something": n * 30 / 100, "selected logs": n * 8 / 100, "has logs": n * 80 / 100,
 		"stand-in span": n * 30 / 100, "log on a missing span": n * 10 / 100, "unknown parent": n * 10 / 100,
 		"both(": n / 20, " | ": n / 20, " & ": n / 20, "~": n / 20, ".child_of(": n / 20, " >> ": n / 20,
-		".after(": n / 40, "count(": n / 40, "duration": n / 20,
+		".after(": n / 40, " << ": n / 40, ".before(": n / 80, "within(": n / 80, "between(": n / 80, "count(": n / 40, "duration": n / 40,
 		"log(": n / 5, "match(": n / 40, "contains(": n / 40, "exists(": n / 20,
 	}
 	for name, min := range atLeast {

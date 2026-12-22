@@ -53,29 +53,18 @@ func Check(e Expr) error {
 			return nil
 		}
 		return checkPred(e.Pred, e.Kind)
-	case Both:
-		return errors.Join(Check(e.L), Check(e.R))
-	case Either:
-		return errors.Join(Check(e.L), Check(e.R))
-	case Inter:
-		return errors.Join(Check(e.L), Check(e.R))
-	case Not:
-		return Check(e.X)
-	case Child:
-		return errors.Join(Check(e.Parent), Check(e.Kid))
-	case Desc:
-		return errors.Join(Check(e.Anc), Check(e.Kid))
-	case After:
-		return errors.Join(Check(e.Prev), Check(e.Next))
 	case Count:
 		if e.Op != Ge && e.Op != Le && e.Op != Eq {
 			return fmt.Errorf("a count is at least, at most or exactly a number, not %s", e.Op)
 		}
-		return Check(e.X)
 	case nil:
 		return errors.New("empty query")
 	}
-	return fmt.Errorf("unknown query node %T", e)
+	var errs []error
+	for _, p := range Parts(e) {
+		errs = append(errs, Check(p))
+	}
+	return errors.Join(errs...)
 }
 
 func checkPred(p Pred, k Kind) error {
@@ -211,6 +200,14 @@ func SelectsLogs(e Expr) bool {
 		return SelectsLogs(e.Kid)
 	case After:
 		return SelectsLogs(e.Next)
+	case Above:
+		return SelectsLogs(e.X)
+	case Before:
+		return SelectsLogs(e.X)
+	case Within:
+		return SelectsLogs(e.X)
+	case Between:
+		return SelectsLogs(e.From) && SelectsLogs(e.To)
 	case Count:
 		return SelectsLogs(e.X)
 	}
@@ -254,7 +251,7 @@ func unboundErr(vars []string) error {
 	for _, v := range vars {
 		if !seen[v] {
 			seen[v] = true
-			errs = append(errs, fmt.Errorf(`nothing binds var("%s"): a field must equal it in one span(...) that is alone on the left of >>, in child_of or after, or first in every`, v))
+			errs = append(errs, fmt.Errorf(`nothing binds var("%s"): a field must equal it in one span(...) that stands alone as the upper or earlier side of a relation, or as the first argument of every`, v))
 		}
 	}
 	return errors.Join(errs...)
@@ -271,24 +268,22 @@ func unbound(e Expr, bound map[string]bool) []string {
 			}
 		}
 		return out
-	case Both:
-		return append(unbound(e.L, bound), unbound(e.R, bound)...)
-	case Either:
-		return append(unbound(e.L, bound), unbound(e.R, bound)...)
-	case Inter:
-		return append(unbound(e.L, bound), unbound(e.R, bound)...)
-	case Not:
-		return unbound(e.X, bound)
-	case Count:
-		return unbound(e.X, bound)
 	case Child:
 		return unboundRel(e.Parent, e.Kid, bound)
 	case Desc:
 		return unboundRel(e.Anc, e.Kid, bound)
 	case After:
 		return unboundRel(e.Prev, e.Next, bound)
+	case Above:
+		return unboundRel(e.X, e.Below, bound)
+	case Before:
+		return unboundRel(e.X, e.Later, bound)
 	}
-	return nil
+	var out []string
+	for _, p := range Parts(e) {
+		out = append(out, unbound(p, bound)...)
+	}
+	return out
 }
 
 // unboundRel is unbound for anchor and kid on the two sides of a relation.
@@ -345,33 +340,11 @@ func Vars(e Expr) []string {
 	}
 	var walk func(Expr)
 	walk = func(e Expr) {
-		switch e := e.(type) {
-		case Select:
-			if e.Pred != nil {
-				pred(e.Pred)
-			}
-		case Both:
-			walk(e.L)
-			walk(e.R)
-		case Either:
-			walk(e.L)
-			walk(e.R)
-		case Inter:
-			walk(e.L)
-			walk(e.R)
-		case Not:
-			walk(e.X)
-		case Child:
-			walk(e.Parent)
-			walk(e.Kid)
-		case Desc:
-			walk(e.Anc)
-			walk(e.Kid)
-		case After:
-			walk(e.Prev)
-			walk(e.Next)
-		case Count:
-			walk(e.X)
+		if sel, ok := e.(Select); ok && sel.Pred != nil {
+			pred(sel.Pred)
+		}
+		for _, p := range Parts(e) {
+			walk(p)
 		}
 	}
 	walk(e)

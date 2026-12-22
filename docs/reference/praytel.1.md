@@ -269,11 +269,16 @@ others:
 | `A >> B` | the items of `B` below one of `A` |
 | `B.child_of(A)` | the items of `B` whose parent is in `A` |
 | `B.after(A)` | the items of `B` with an earlier sibling in `A` |
+| `A << B` | the items of `A` with an item of `B` below them |
+| `A.before(B)` | the items of `A` with a later sibling in `B` |
+| `within(A)` | the items of `A` and the spans below them |
+| `between(A, B)` | the spans from an item of `A` down to an item of `B`, both ends included |
 | `both(A, B)` | the items of both, if the trace has items of each |
 | `count(A, at_least = N)` | the items of `A`, if the trace has that many; also `at_most` and `exactly` |
 
-A variable binds to the value it first meets on the left of `>>` (or in
-`child_of` or `after`), once per span there, and the other side can use it in
+A variable binds to the value it first meets on the upper or earlier side of a
+relation (`A` in `A >> B`, `A << B`, `B.child_of(A)`, `B.after(A)` and
+`A.before(B)`), once per span there, and the other side can use it in
 arithmetic (`+ - * /`). Only a field equal to it in a single `span(...)` binds
 it, and the other side must use what is bound; any other variable is an error
 (`nothing binds var("x")`), since it would match every value:
@@ -316,7 +321,8 @@ end, and gives `name = "..."` or its own text as its name:
 praytel -e demo/checks/shop.star -- sh -c 'cd demo/workloads/shop && go run .'
 ```
 
-The **anchor rule**: the left side of each `>>`, the argument of `child_of`, and the first
+The **anchor rule**: the left side of each `>>` and `<<`, the argument of `child_of` and
+`within`, both ends of `between`, and the first
 argument of `every` and `always`, must match at least once in the run, or the check fails
 with `check never exercised`. A span renamed in the code then fails the
 check instead of passing it with nothing to judge. To say something never

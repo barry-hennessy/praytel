@@ -11,6 +11,8 @@ package proptest
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -315,7 +317,7 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 		ops = append(ops, "~")
 	}
 	if !q.Local {
-		ops = append(ops, "both", "child_of", ">>", "child_of", ">>", "after", "count")
+		ops = append(ops, "both", "child_of", ">>", "child_of", ">>", "after", "<<", "<<", "before", "within", "between", "count")
 	}
 	l, r := func() query.Expr { return expr(t, q, depth-1) }, func() query.Expr { return expr(t, q, depth-1) }
 	switch pick(t, "operator", ops) {
@@ -331,6 +333,14 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 		return query.Child{Parent: l(), Kid: r()}
 	case "after":
 		return query.After{Prev: l(), Next: r()}
+	case "<<":
+		return query.Above{X: l(), Below: r()}
+	case "before":
+		return query.Before{X: l(), Later: r()}
+	case "within":
+		return query.Within{X: l()}
+	case "between":
+		return query.Between{From: l(), To: r()}
 	case "count":
 		return query.Count{X: l(), Op: pick(t, "count op", countOps), N: int64(rapid.IntRange(0, 3).Draw(t, "count"))}
 	}
@@ -569,36 +579,19 @@ func cmp(t *rapid.T, k query.Kind, field string) *query.Cmp {
 
 // SameQuery reports whether two queries are the same tree.
 func SameQuery(a, b query.Expr) bool {
+	if reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
 	switch a := a.(type) {
 	case query.Select:
-		b, ok := b.(query.Select)
-		return ok && a.Kind == b.Kind && samePred(a.Pred, b.Pred)
-	case query.Both:
-		b, ok := b.(query.Both)
-		return ok && SameQuery(a.L, b.L) && SameQuery(a.R, b.R)
-	case query.Either:
-		b, ok := b.(query.Either)
-		return ok && SameQuery(a.L, b.L) && SameQuery(a.R, b.R)
-	case query.Inter:
-		b, ok := b.(query.Inter)
-		return ok && SameQuery(a.L, b.L) && SameQuery(a.R, b.R)
-	case query.Not:
-		b, ok := b.(query.Not)
-		return ok && SameQuery(a.X, b.X)
-	case query.Child:
-		b, ok := b.(query.Child)
-		return ok && SameQuery(a.Parent, b.Parent) && SameQuery(a.Kid, b.Kid)
-	case query.Desc:
-		b, ok := b.(query.Desc)
-		return ok && SameQuery(a.Anc, b.Anc) && SameQuery(a.Kid, b.Kid)
-	case query.After:
-		b, ok := b.(query.After)
-		return ok && SameQuery(a.Prev, b.Prev) && SameQuery(a.Next, b.Next)
+		b := b.(query.Select)
+		return a.Kind == b.Kind && samePred(a.Pred, b.Pred)
 	case query.Count:
-		b, ok := b.(query.Count)
-		return ok && a.Op == b.Op && a.N == b.N && SameQuery(a.X, b.X)
+		if b := b.(query.Count); a.Op != b.Op || a.N != b.N {
+			return false
+		}
 	}
-	return false
+	return slices.EqualFunc(query.Parts(a), query.Parts(b), SameQuery)
 }
 
 func sameValue(a, b query.Value) bool {
@@ -644,58 +637,27 @@ func samePred(a, b query.Pred) bool {
 	return false
 }
 
-// NegatesLogs reports whether e has ! over a selection of logs.
+// NegatesLogs reports whether e has ~ over a selection of logs.
 func NegatesLogs(e query.Expr) bool {
-	switch e := e.(type) {
-	case query.Not:
-		if k, ok := query.RecordLocal(e.X); ok && k == query.KindLog {
+	if not, ok := e.(query.Not); ok {
+		if k, ok := query.RecordLocal(not.X); ok && k == query.KindLog {
 			return true
 		}
-		return NegatesLogs(e.X)
-	case query.Both:
-		return NegatesLogs(e.L) || NegatesLogs(e.R)
-	case query.Either:
-		return NegatesLogs(e.L) || NegatesLogs(e.R)
-	case query.Inter:
-		return NegatesLogs(e.L) || NegatesLogs(e.R)
-	case query.Child:
-		return NegatesLogs(e.Parent) || NegatesLogs(e.Kid)
-	case query.Desc:
-		return NegatesLogs(e.Anc) || NegatesLogs(e.Kid)
-	case query.After:
-		return NegatesLogs(e.Prev) || NegatesLogs(e.Next)
-	case query.Count:
-		return NegatesLogs(e.X)
 	}
-	return false
+	return slices.ContainsFunc(query.Parts(e), NegatesLogs)
 }
 
-// IntersectsLogs reports whether e has & between two selections of logs.
-// Such a query keeps the logs in both, but also every span that has a log
-// of each, so it can select spans and no logs.
+// IntersectsLogs reports whether e has & between two selections of logs, or
+// between, which has such an &. Such a query keeps the logs in both, but
+// also every span that has a log of each, so it can select spans and no
+// logs.
 func IntersectsLogs(e query.Expr) bool {
-	switch e := e.(type) {
-	case query.Inter:
+	if _, ok := e.(query.Inter); ok {
 		if k, ok := query.RecordLocal(e); ok && k == query.KindLog {
 			return true
 		}
-		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
-	case query.Not:
-		return IntersectsLogs(e.X)
-	case query.Both:
-		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
-	case query.Either:
-		return IntersectsLogs(e.L) || IntersectsLogs(e.R)
-	case query.Child:
-		return IntersectsLogs(e.Parent) || IntersectsLogs(e.Kid)
-	case query.Desc:
-		return IntersectsLogs(e.Anc) || IntersectsLogs(e.Kid)
-	case query.After:
-		return IntersectsLogs(e.Prev) || IntersectsLogs(e.Next)
-	case query.Count:
-		return IntersectsLogs(e.X)
 	}
-	return false
+	return slices.ContainsFunc(query.Parts(e), IntersectsLogs)
 }
 
 // WithValue is sel with the variable name written out as the value v:

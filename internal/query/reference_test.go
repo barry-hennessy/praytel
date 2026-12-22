@@ -97,3 +97,71 @@ func TestPropThePathViewIsTheMatchItsAncestorsAndItsDescendants(t *testing.T) {
 		}
 	})
 }
+
+// oneSpan selects the span with this ID. No builder does; the evaluator
+// can.
+func oneSpan(id string) query.Expr {
+	return query.Select{Kind: query.KindSpan, Pred: &query.Cmp{
+		Field: query.Field{Scope: "span", Intrinsic: true, Name: "id"}, Op: query.Eq, Value: query.Value{Kind: query.String, S: id},
+	}}
+}
+
+// "An item is in a << b if and only if a >> b, with that item as the only a,
+// is not empty."
+func TestPropAboveIsTheOtherSideOfBelow(t *testing.T) {
+	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
+		a, above := g.selects(g.a), g.selects(query.Above{X: g.a, Below: g.b})
+		for trace, tr := range g.traces {
+			for id := range a[trace].Spans {
+				below := query.Eval(query.Desc{Anc: oneSpan(id), Kid: g.b}, tr)
+				if above[trace].Spans[id] == below.Empty() {
+					g.broken(t, trace, "%s in A << B is %t, and %s >> B is %s", id, above[trace].Spans[id], id, show(below))
+				}
+			}
+			if !within(above[trace], a[trace]) {
+				g.broken(t, trace, "A << B has more than A: %s", show(above[trace]))
+			}
+		}
+	})
+}
+
+// "a.before(b) is the mirror of b.after(a): one is not empty if and only if
+// the other is not empty, for each parent."
+func TestPropBeforeIsTheMirrorOfAfter(t *testing.T) {
+	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
+		before, after := g.selects(query.Before{X: g.a, Later: g.b}), g.selects(query.After{Prev: g.a, Next: g.b})
+		for trace, tr := range g.traces {
+			parents := func(r query.Result) map[string]bool {
+				out := map[string]bool{}
+				for id := range r.Spans {
+					out[tr.Span(id).ParentID] = true
+				}
+				return out
+			}
+			if b, a := parents(before[trace]), parents(after[trace]); !maps.Equal(b, a) {
+				g.broken(t, trace, "A.before(B) has siblings below [%s], B.after(A) below [%s]", ids(b), ids(a))
+			}
+		}
+	})
+}
+
+// "within(a) is a | a >> span(), and between(a, b) is
+// (a | a >> span()) & (b | span() << b)."
+func TestPropTheShorthandsAreTheirLongForms(t *testing.T) {
+	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
+		all := query.Select{Kind: query.KindSpan}
+		within := query.Either{L: g.a, R: query.Desc{Anc: g.a, Kid: all}}
+		reaches := query.Either{L: g.b, R: query.Above{X: all, Below: g.b}}
+		for name, forms := range map[string][2]query.Expr{
+			"within(A)":     {query.Within{X: g.a}, within},
+			"between(A, B)": {query.Between{From: g.a, To: g.b}, query.Inter{L: within, R: reaches}},
+		} {
+			short, long := g.selects(forms[0]), g.selects(forms[1])
+			for trace := range g.traces {
+				if !same(short[trace], long[trace]) {
+					g.broken(t, trace, "%s is %s\nits long form is %s", name, show(short[trace]), show(long[trace]))
+				}
+			}
+		}
+	})
+}
