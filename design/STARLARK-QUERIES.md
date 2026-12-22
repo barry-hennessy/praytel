@@ -6,21 +6,23 @@ weight: 83
 
 # Starlark queries
 
-Status: Decided. This document is an alternative to the query text of
-[Pipeline](PIPELINE.md) Phases 7, 8 and 9. It does not change the pipeline
-itself: the projection, the driver, stages, views, triggers and sinks stay.
+Status: Decided and built. The [pipeline log](PIPELINE-LOG.md) has an entry for
+each ticket, with its departures from this document. This design replaced the
+query text of [Pipeline](PIPELINE.md) Phases 7, 8 and 9. It did not change the
+pipeline itself: the projection, the driver, stages, views, triggers and sinks
+stay.
 
 This document is in ASD-STE100 Simplified Technical English. Technical names
 and code identifiers are in `code` format.
 
 ## Summary
 
-Praytel has two front-ends for one query tree (`query.Expr`):
+Before this design, praytel had two front-ends for one query tree (`query.Expr`):
 
 - The Starlark builders, for example `span(service = "checkout") >> span(status = "error")`.
 - The query text, for example `span{ resource.service.name = "checkout" } >> span{ span:status = error }`.
 
-This design removes the query text. The Starlark builders become the only
+This design removed the query text. The Starlark builders are the only
 language. Go keeps the query tree and the evaluator. Starlark still does not
 see events, spans or logs.
 
@@ -308,7 +310,7 @@ run the program, praytel evaluates it against the projection of the run and
 the pane shows the new result. The prompt changes the current pane only.
 
 ```python
-slow = longer_than("200ms")
+slow = span(duration = longer_than("200ms"))
 charge = span(name = "Gateway.Charge")
 
 table(charge & slow, columns = ["service", "attrs.card.type", "duration"])
@@ -378,11 +380,17 @@ Other functions:
   descendants. The filter applies on top of the pane program and does not
   change it. The names of the pane program are available in `/`. Fuzzy
   search does not change.
-- `:w FILE.star` writes the program of the current pane as a file. It
+- `ctrl+s` opens the command `w FILE.star`, which writes the program of the
+  current pane as a file. This document calls it `:w`. It
   writes a view in `output(...)` with a trigger and a `pane(...)` sink. It
   writes checks as they are. It writes a program only if the program runs
   with no error. The writer refuses IDs, timestamps and values on the
   volatile list.
+
+The volatile list has the fields `trace_id`, `span_id` and `parent_id`, and
+attributes that identify a process, a host, a container, a message, a session
+or the port of a client. The list is `volatileKeys` in
+`internal/plan/starlark/write.go`.
 
 ## Limitations
 
