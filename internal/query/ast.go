@@ -1,16 +1,18 @@
-// Package query is praytel's query language over one trace at a time. A
-// query selects spans and logs (span{…}, log{…}) and combines the selections
-// within a trace: && (the trace has both), || (either), & (items in both),
-// ! (items not in), > (direct child) and >> (descendant). See
-// design/IDEAS.md, "A query language for logs and traces", and
-// design/PIPELINE.md, "Selections".
+// Package query is praytel's query tree and its evaluator, over one trace at
+// a time. A query selects spans and logs, and combines the selections within
+// a trace: the items in both, in either or not in one, and the items that
+// are a child, below or after others. See design/PIPELINE.md, "Selections".
 //
-// The package parses, formats, checks and evaluates queries. Parse and the
-// builders make the same tree, and Format prints the canonical text that
-// parses back to it.
+// The package has no syntax: queries are Starlark, and internal/selection
+// makes the trees and writes them as text.
 package query
 
-import "regexp"
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"time"
+)
 
 // Kind is the kind of record a selector picks.
 type Kind uint8
@@ -33,32 +35,33 @@ func (k Kind) String() string {
 type Expr interface{ expr() }
 
 type (
-	// Select is span{Pred} or log{Pred}: every record of Kind that Pred
+	// Select is span(...) or log(...): every record of Kind that Pred
 	// matches. A nil Pred matches every record.
 	Select struct {
 		Kind Kind
 		Pred Pred
 	}
-	// Both is L && R: if the trace has items of both, the items of both;
+	// Both is both(L, R): if the trace has items of both, the items of both;
 	// otherwise none. The two need not be the same span.
 	Both struct{ L, R Expr }
-	// Either is L || R: the items of either.
+	// Either is L | R: the items of either.
 	Either struct{ L, R Expr }
 	// Inter is L & R: the items in both.
 	Inter struct{ L, R Expr }
-	// Not is !X: the spans of the trace not in X.
+	// Not is ~X: the spans of the trace not in X.
 	Not struct{ X Expr }
-	// Child is Parent > Kid: the items of Kid whose span's parent is in
+	// Child is Kid.child_of(Parent): the items of Kid whose span's parent is in
 	// Parent.
 	Child struct{ Parent, Kid Expr }
 	// Desc is Anc >> Kid: the items of Kid whose span has an ancestor in
 	// Anc.
 	Desc struct{ Anc, Kid Expr }
-	// After is Prev ~> Next: the items of Next whose span has an earlier
+	// After is Next.after(Prev): the items of Next whose span has an earlier
 	// sibling (same parent, earlier start) in Prev.
 	After struct{ Prev, Next Expr }
-	// Count is count(X) Op N: the items of X if the trace has a number of
-	// them that the comparison accepts; otherwise none.
+	// Count is count(X, at_least = N) for the Op Ge, at_most for Le and
+	// exactly for Eq: the items of X if the trace has that many of them;
+	// otherwise none.
 	Count struct {
 		X  Expr
 		Op Op
@@ -85,15 +88,15 @@ type (
 		Field Field
 		Op    Op
 		Value Value
-		re    *regexp.Regexp // for =~ and !~, set by Check
+		re    *regexp.Regexp // for Re, set by Check
 	}
 	// Exists is exists(Field): the record has the field.
 	Exists struct{ Field Field }
-	// PNot is !P.
+	// PNot is ~P: it also holds on a record without the field of P.
 	PNot struct{ P Pred }
-	// PAnd is L && R.
+	// PAnd is L & R, or two conditions of one selector.
 	PAnd struct{ L, R Pred }
-	// POr is L || R.
+	// POr is L | R.
 	POr struct{ L, R Pred }
 )
 
@@ -106,38 +109,48 @@ func (POr) pred()    {}
 // Op is a comparison.
 type Op uint8
 
-// Comparisons. =~ and !~ are anchored RE2 regular expressions; *= is a
-// literal substring.
+// Comparisons. Re is an anchored RE2 regular expression and Contains a
+// literal substring. There is no "not equal": PNot is the one negation.
 const (
 	Eq Op = iota
-	Ne
 	Gt
 	Ge
 	Lt
 	Le
 	Re
-	NRe
 	Contains
 )
 
-var opText = [...]string{"=", "!=", ">", ">=", "<", "<=", "=~", "!~", "*="}
+var opText = [...]string{"eq", "gt", "ge", "lt", "le", "match", "contains"}
 
+// String is the matcher that makes the comparison.
 func (o Op) String() string { return opText[o] }
 
-// Field names what a predicate reads.
-//
-//   - Intrinsic fields: span:name, span:status, span:kind, span:component,
-//     span:id, span:parent_id, trace:id, log:body, log:source,
-//     log:severity, log:severity_text.
-//   - Attributes: span.KEY, log.KEY (of the record), resource.KEY (of the
-//     span's resource). A bare KEY in a selector is an attribute of its
-//     record.
+// Field names what a predicate or a table column reads: an intrinsic field
+// of the record or its trace, such as span name or trace id, or an
+// attribute of the record or of the span's resource.
 type Field struct {
 	// Scope is "span", "log", "trace" or "resource".
 	Scope string
-	// Intrinsic is true for scope:name, false for scope.KEY.
+	// Intrinsic is false for an attribute, whose key is Name.
 	Intrinsic bool
 	Name      string
+}
+
+// String is the field as the builders name it: a keyword, or attrs["KEY"]
+// or resource["KEY"].
+func (f Field) String() string {
+	switch {
+	case f.Scope == "resource" && f.Name == "service.name":
+		return "service"
+	case f.Scope == "resource":
+		return fmt.Sprintf("resource[%q]", f.Name)
+	case !f.Intrinsic:
+		return fmt.Sprintf("attrs[%q]", f.Name)
+	case f.Scope == "trace":
+		return "trace_" + f.Name
+	}
+	return f.Name
 }
 
 // ValueKind is the type of a literal.
@@ -152,15 +165,15 @@ const (
 	Float
 	// Bool is true or false.
 	Bool
-	// Ident is a bare word, for the enumerations: span:status (unset, ok,
-	// error), span:kind (unspecified, internal, server, client, producer,
-	// consumer) and log:source (stdout, stderr, otlp).
+	// Ident is one of a fixed set of words: a span's status (unset, ok,
+	// error) or kind (unspecified, internal, server, client, producer,
+	// consumer), or a log's source (stdout, stderr, otlp).
 	Ident
-	// Duration is a Go duration such as 200ms (I holds nanoseconds), for
-	// span:duration and trace:duration.
+	// Duration is a length of time (I holds nanoseconds), for the duration
+	// of a span.
 	Duration
-	// Arith is arithmetic over variables and numbers (E), such as $x * 2.
-	// A bare $x that is not bound yet binds to the value it meets: see Env.
+	// Arith is arithmetic over variables and numbers (E), such as var("x") * 2.
+	// A bare variable that is not bound yet binds to the value it meets: see Env.
 	Arith
 )
 
@@ -177,8 +190,25 @@ type Value struct {
 // Expression is arithmetic: a variable, a number, or Op ('+', '-', '*',
 // '/') of two expressions.
 type Expression struct {
-	Var  string // a variable, without its $
+	Var  string // the name of a variable
 	Num  *Value // an Int, Float or Duration
 	Op   byte
 	L, R *Expression
+}
+
+// String is the value for an error message.
+func (v Value) String() string {
+	switch v.Kind {
+	case Int:
+		return strconv.FormatInt(v.I, 10)
+	case Float:
+		return strconv.FormatFloat(v.F, 'g', -1, 64)
+	case Bool:
+		return strconv.FormatBool(v.B)
+	case Duration:
+		return time.Duration(v.I).String()
+	case Arith:
+		return "a variable"
+	}
+	return strconv.Quote(v.S)
 }

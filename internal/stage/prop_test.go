@@ -67,7 +67,7 @@ func aWhereStageTheStreamTakesAndARun(t *rapid.T) aWhereStageAndARun {
 	q := proptest.QueryOneLogDecides(t)
 	if proptest.NegatesLogs(q) {
 		// Open question; see TestPropAQueryOneLogDecidesSelectsTheSameLogsEitherWay in internal/query.
-		t.Skip("!log{…}: semantics not decided")
+		t.Skip("~log(...): semantics not decided")
 	}
 	return aWhereStageAndARun{query: q, stage: stage.Where(q), run: proptest.AnyRun(t)}
 }

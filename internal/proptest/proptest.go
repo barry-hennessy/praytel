@@ -273,7 +273,7 @@ type Queries struct {
 	Kind  query.Kind
 	// NoNot leaves ! between selections out.
 	NoNot bool
-	// Vars puts variables in: relations whose left side binds $x for the
+	// Vars puts variables in: relations whose left side binds var("x") for the
 	// right (see Bound), and now and then a variable where nothing binds
 	// it, which query.CheckVars must reject.
 	Vars bool
@@ -310,26 +310,26 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 	if q.Vars && chance(t, "binds", 30) {
 		return Bound(t).Expr
 	}
-	ops := []string{"&", "||"}
+	ops := []string{"&", "|"}
 	if !q.NoNot {
-		ops = append(ops, "!")
+		ops = append(ops, "~")
 	}
 	if !q.Local {
-		ops = append(ops, "&&", ">", ">>", ">", ">>", "~>", "count")
+		ops = append(ops, "both", "child_of", ">>", "child_of", ">>", "after", "count")
 	}
 	l, r := func() query.Expr { return expr(t, q, depth-1) }, func() query.Expr { return expr(t, q, depth-1) }
 	switch pick(t, "operator", ops) {
 	case "&":
 		return query.Inter{L: l(), R: r()}
-	case "||":
+	case "|":
 		return query.Either{L: l(), R: r()}
-	case "!":
+	case "~":
 		return query.Not{X: l()}
-	case "&&":
+	case "both":
 		return query.Both{L: l(), R: r()}
-	case ">":
+	case "child_of":
 		return query.Child{Parent: l(), Kid: r()}
-	case "~>":
+	case "after":
 		return query.After{Prev: l(), Next: r()}
 	case "count":
 		return query.Count{X: l(), Op: pick(t, "count op", countOps), N: int64(rapid.IntRange(0, 3).Draw(t, "count"))}
@@ -347,7 +347,7 @@ type BoundQuery struct {
 	Expr   query.Expr
 	Anchor query.Select
 	Kid    query.Select
-	// Rel is ">", ">>" or "~>".
+	// Rel is "child_of", ">>" or "after".
 	Rel   string
 	Var   string
 	Field query.Field
@@ -356,19 +356,19 @@ type BoundQuery struct {
 // Relate is anchor rel kid.
 func Relate(rel string, anchor, kid query.Expr) query.Expr {
 	switch rel {
-	case ">":
+	case "child_of":
 		return query.Child{Parent: anchor, Kid: kid}
-	case "~>":
+	case "after":
 		return query.After{Prev: anchor, Next: kid}
 	}
 	return query.Desc{Anc: anchor, Kid: kid}
 }
 
 // Bound draws a relation whose left side binds a variable that its right
-// side uses: span{ … n = $x } >> span{ … k = $x * 2 }.
+// side uses: span(attrs = {"n": var("x")}) >> span(attrs = {"k": var("x") * 2}).
 func Bound(t *rapid.T) BoundQuery {
 	b := BoundQuery{
-		Rel:   pick(t, "relation", []string{">", ">>", "~>"}),
+		Rel:   pick(t, "relation", []string{"child_of", ">>", "after"}),
 		Var:   "x",
 		Field: query.Field{Scope: "span", Name: pick(t, "bound key", []string{"n", "n", "k"})},
 	}
@@ -699,7 +699,7 @@ func IntersectsLogs(e query.Expr) bool {
 }
 
 // WithValue is sel with the variable name written out as the value v:
-// field = $x becomes field = v, and arithmetic on $x becomes arithmetic on
+// a field equal to var("x") equals v, and arithmetic on var("x") becomes arithmetic on
 // v. Arithmetic on a value that is not a number has no result, so that
 // comparison becomes one that never holds.
 func WithValue(sel query.Select, name string, v domain.Value) query.Select {

@@ -11,7 +11,7 @@ import (
 
 func TestExpressionBuilderErrors(t *testing.T) {
 	cases := map[string]string{
-		`span(attrs = {"o": var("x") * 2})`:    "nothing binds $x",
+		`span(attrs = {"o": var("x") * 2})`:    `nothing binds var("x")`,
 		`span(duration = longer_than("soon"))`: "longer_than",
 		`span(attrs = {"o": var("x") * "a"})`:  "needs a number or a variable",
 		`span(attrs = {"o": var("bad name")})`: "a name is letters",

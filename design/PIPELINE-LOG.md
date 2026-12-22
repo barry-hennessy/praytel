@@ -550,6 +550,26 @@ To know:
 - The TUI evaluates the text after `/` one time for each change, not for each
   frame.
 
+### #68: Remove the query text
+
+Checks:
+- The evaluator agrees with the reference of #63. The reference lost only the
+  cases that the tree cannot make now: `!=`, `!~`, and a comparison of a span
+  ID, a parent ID or the duration of a trace.
+- Coverage of `eval.go` from the tests of `internal/query` is 93.5% (319 of 341
+  statements). Before this ticket it was 90.7% (311 of 343).
+- Benchmarks against `49fbd46`, six runs of each side in turn: the allocations
+  of the filter and TUI benchmarks are the same. The times are in the noise of
+  the machine (2 of 17 differ, by 7% and 10%, with equal allocations, in code
+  that this work does not change). `make bench-diff` needs `dagger`.
+
+Departures:
+- Errors name a field as the builders do (`attrs["k"]`, `service`).
+- `query.Check` permits only at least, at most and exactly for a count, because
+  the builders make no others.
+- `design/IDEAS.md` still shows the old text. It is a list of ideas from before
+  the design, and it tells agents to ignore it.
+
 ## Review decisions
 
 These decisions came from the review of

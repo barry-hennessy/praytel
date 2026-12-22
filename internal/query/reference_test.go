@@ -8,6 +8,7 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // These properties fix what a query tree means: the evaluator against a
@@ -76,7 +77,7 @@ func TestPropAQueryDoesNotDependOnArrivalOrder(t *testing.T) {
 			a, b := query.Eval(g.query, one[trace]), query.Eval(g.query, other[trace])
 			if !same(a, b) {
 				t.Fatalf("%s in trace %s\none order: %s\nanother: %s\nevents:\n%s\nother order:\n%s",
-					query.Format(g.query), trace, show(a), show(b), g.run, g.sameRun)
+					selection.Format(g.query), trace, show(a), show(b), g.run, g.sameRun)
 			}
 		}
 	})
