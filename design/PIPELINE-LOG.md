@@ -509,6 +509,28 @@ Departures:
 - A selection has a maximum of 10 000 parts. A loop that doubles a selection
   makes a very large tree in few steps, and the step cap does not stop it.
 
+### #66: Canonical text
+
+Checks:
+- `Parse(Format(tree))` gives the tree back, and the text is stable, for random
+  trees and for strings, floats, integers and durations at their edges (5 000
+  cases each). The tree from the text and the tree from the query text select
+  the same on random runs.
+- `FuzzParse` of `internal/selection`: 815 000 inputs in 40 s, no failure.
+- `load`, `output`, a check, a statement and an assignment are errors. Each
+  error starts with the line and the column.
+
+Departures:
+- The two functions are `selection.Format` and `selection.Parse`, in
+  `internal/selection`. This is the package that the ticket asks for: the plan,
+  the checks, the stages, the table and the TUI can import it.
+- A glob becomes its regular expression in canonical text: `glob("a*")` is
+  `match("a.*")`. The tree has no glob.
+
+To know:
+- For an error of syntax the column can be that of the end of the wrong word.
+  Starlark reports it so.
+
 ## Review decisions
 
 These decisions came from the review of
