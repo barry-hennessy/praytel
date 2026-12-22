@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/check"
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
+	"github.com/barry-hennessy/praytel/internal/plan/starlark"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
@@ -38,7 +42,7 @@ func send(m Model, msg tea.Msg) Model {
 			for _, c := range msg {
 				run(c)
 			}
-		case programMsg, graphLaidOutMsg:
+		case programMsg, writtenMsg, graphLaidOutMsg:
 			m = send(m, msg)
 		}
 	}
@@ -53,6 +57,8 @@ var namedKeys = map[string]tea.KeyMsg{
 	"ctrl+w":    {Type: tea.KeyCtrlW},
 	"ctrl+g":    {Type: tea.KeyCtrlG},
 	"ctrl+u":    {Type: tea.KeyCtrlU},
+	"ctrl+s":    {Type: tea.KeyCtrlS},
+	"tab":       {Type: tea.KeyTab},
 	"esc":       {Type: tea.KeyEsc},
 	"up":        {Type: tea.KeyUp},
 	"backspace": {Type: tea.KeyBackspace},
@@ -340,7 +346,9 @@ func TestPaneCommands(t *testing.T) {
 	}
 	m = press(m, "esc")
 	for range 6 {
-		m = press(m, "ctrl+w", "c")
+		if m = press(m, "ctrl+w", "c"); m.writer != nil {
+			m = press(m, "l")
+		}
 	}
 	if len(m.panes) != 1 || m.panes[0].Name != "tree" {
 		t.Fatalf("panes %q", m.paneNames())
@@ -669,5 +677,257 @@ func TestAChangeDropsTheRun(t *testing.T) {
 	m = send(m, cmd())
 	if m.editor == nil || m.current().Kind != PaneTree {
 		t.Fatalf("the old text ran: %q", m.current().Program)
+	}
+}
+
+// inDir runs m in a directory of its own.
+func inDir(t *testing.T, m Model) (Model, func(name string) string) {
+	m.dir = t.TempDir()
+	return m, func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(m.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+}
+
+func TestWriteAProgram(t *testing.T) {
+	t.Run("a view", func(t *testing.T) {
+		m, file := inDir(t, queryModel())
+		m = program(m, "api = span(component = \"api\")\nwhere(api) | tree()")
+		shown := screen(m)
+		m = press(m, "ctrl+s", "calls.star", "enter")
+		if want := "api = span(component = \"api\")\noutput(where(api) | tree() | tick | pane(\"tree\"))\n"; file("calls.star") != want {
+			t.Fatalf("got\n%s\nwant\n%s", file("calls.star"), want)
+		}
+		wantScreen(t, m, "wrote calls.star • praytel --tui -e calls.star")
+		// The round trip: the file gives a pane that shows the same.
+		p, err := starlark.Compile(file("calls.star"), m.dir, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pane, err := NewPane(p.Outputs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m = queryModel().WithPanes([]Pane{pane, DefaultPanes()[1]})
+		if screen(m) != shown {
+			t.Fatalf("got\n%s\nwant\n%s", screen(m), shown)
+		}
+	})
+	t.Run("checks", func(t *testing.T) {
+		m, file := inDir(t, queryModel())
+		const text = "never(span(name = \"refund\"))\nsome(span())"
+		m = press(program(m, text), "ctrl+s", "checks.star", "enter")
+		if file("checks.star") != text+"\n" {
+			t.Fatalf("got\n%s", file("checks.star"))
+		}
+		wantScreen(t, m, "praytel -e checks.star")
+	})
+	t.Run("from the editor", func(t *testing.T) {
+		m, file := inDir(t, queryModel())
+		m = press(m, ":", "ctrl+u", "graph()", "ctrl+s", "g.star", "enter")
+		if m.editor != nil || m.current().Kind != PaneGraph || file("g.star") != "output(graph() | tick | pane(\"tree\"))\n" {
+			t.Fatalf("editor %+v, pane %+v", m.editor, m.current().Pane)
+		}
+	})
+	t.Run("a program that does not run", func(t *testing.T) {
+		m, _ := inDir(t, queryModel())
+		m = press(m, ":", "ctrl+u", "trees()", "ctrl+s", "g.star", "enter")
+		if m.writer != nil || m.editor == nil {
+			t.Fatal("the editor is not back")
+		}
+		wantScreen(t, m, "1:1: undefined: trees", ": trees()")
+		if _, err := os.Stat(filepath.Join(m.dir, "g.star")); err == nil {
+			t.Fatal("wrote it")
+		}
+	})
+	t.Run("an ID", func(t *testing.T) {
+		m, _ := inDir(t, queryModel())
+		m = program(m, `where(span(trace_id = "t1")) | tree()`)
+		m = press(m, "ctrl+s", "g.star", "enter")
+		wantScreen(t, m, `"t1" is a value of trace_id`)
+		if _, err := os.Stat(filepath.Join(m.dir, "g.star")); err == nil {
+			t.Fatal("wrote it")
+		}
+	})
+	t.Run("a file that is there", func(t *testing.T) {
+		m, file := inDir(t, queryModel())
+		path := filepath.Join(m.dir, "mine.star")
+		if err := os.WriteFile(path, []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m = press(m, "ctrl+s", "mine.star", "enter")
+		wantScreen(t, m, "mine.star exists: w! mine.star replaces it")
+		if file("mine.star") != "mine" {
+			t.Fatal("it was replaced")
+		}
+		m = press(m, "ctrl+u", "w! mine.star", "enter")
+		if m.writer != nil || file("mine.star") != "output(tree() | tick | pane(\"tree\"))\n" {
+			t.Fatalf("got %q", file("mine.star"))
+		}
+		// Its own file it writes again, unless another program changed it.
+		m = press(program(m, "graph()"), "ctrl+s", "enter")
+		if m.writer != nil || !strings.Contains(file("mine.star"), "graph()") {
+			t.Fatalf("got %q", file("mine.star"))
+		}
+		if err := os.WriteFile(path, []byte("yours"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m = press(m, "ctrl+s", "enter")
+		if m.writer == nil || file("mine.star") != "yours" {
+			t.Fatalf("got %q", file("mine.star"))
+		}
+	})
+	t.Run("a name", func(t *testing.T) {
+		for line, want := range map[string]string{
+			"":          "give the file a name",
+			"x.txt":     "the name must end in .star, so that -e can read it: w x.txt.star",
+			"no/x.star": "no such file or directory",
+		} {
+			m, _ := inDir(t, queryModel())
+			wantScreen(t, press(m, "ctrl+s", line, "enter"), want)
+		}
+		m, _ := inDir(t, queryModel())
+		wantScreen(t, press(m, "ctrl+s", "ctrl+u", "q", "enter"), "type w NAME.star")
+		if m = press(m, "ctrl+s", "x", "esc"); m.writer != nil || m.query != "" {
+			t.Fatalf("search %q", m.query)
+		}
+	})
+}
+
+func TestCloseAChangedPane(t *testing.T) {
+	asked := func(t *testing.T) (Model, func(string) string) {
+		m, file := inDir(t, queryModel())
+		m = press(program(m, "no_attrs() | tree()"), "ctrl+w", "c")
+		if m.writer == nil || len(m.panes) != 2 {
+			t.Fatalf("closed with no question: %q", m.paneNames())
+		}
+		wantScreen(t, m, "w write it • l lose it • esc keep the pane")
+		return m, file
+	}
+	t.Run("write", func(t *testing.T) {
+		m, file := asked(t)
+		m = press(m, "w", "t.star", "enter")
+		if len(m.panes) != 1 || m.panes[0].Name != "graph" || !strings.Contains(file("t.star"), "no_attrs() | tree()") {
+			t.Fatalf("panes %q", m.paneNames())
+		}
+		wantScreen(t, m, "wrote t.star")
+	})
+	t.Run("write, typed fast", func(t *testing.T) {
+		m, _ := asked(t)
+		m = send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("wt.star")})
+		if got := m.writer.input.Value(); got != "w t.star" {
+			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("lose", func(t *testing.T) {
+		m, _ := asked(t)
+		if m = press(m, "l"); len(m.panes) != 1 || m.writer != nil {
+			t.Fatalf("panes %q", m.paneNames())
+		}
+	})
+	t.Run("stop", func(t *testing.T) {
+		m, _ := asked(t)
+		if m = press(m, "x", "esc"); len(m.panes) != 2 || m.writer != nil || m.query != "" {
+			t.Fatalf("panes %q", m.paneNames())
+		}
+		m = press(m, "ctrl+w", "c", "w", "x", "esc")
+		if len(m.panes) != 2 || m.writer != nil {
+			t.Fatalf("panes %q", m.paneNames())
+		}
+	})
+	t.Run("a program that cannot be written stays", func(t *testing.T) {
+		m, _ := inDir(t, queryModel())
+		m = press(program(m, `never(span(trace_id = "t1"))`), "ctrl+w", "c", "w", "t.star", "enter")
+		if len(m.panes) != 2 || m.writer == nil {
+			t.Fatalf("panes %q", m.paneNames())
+		}
+	})
+	t.Run("no question", func(t *testing.T) {
+		m, _ := inDir(t, queryModel())
+		for name, m := range map[string]Model{
+			"no change":                m,
+			"changed back":             program(program(m, "graph()"), "tree()"),
+			"written":                  press(program(m, "graph()"), "ctrl+s", "g.star", "enter"),
+			"a copy of a changed pane": press(program(m, "graph()"), "ctrl+w", "n", "esc"),
+		} {
+			before := len(m.panes)
+			if m = press(m, "ctrl+w", "c"); m.writer != nil || len(m.panes) != before-1 {
+				t.Errorf("%s: asked", name)
+			}
+		}
+		// The last pane does not close, so there is nothing to ask.
+		m = press(program(queryModel().WithPanes(DefaultPanes()[:1]), "graph()"), "ctrl+w", "c")
+		if m.writer != nil {
+			t.Error("the last pane: asked")
+		}
+	})
+}
+
+func TestCompleteInTheEditor(t *testing.T) {
+	open := func() Model {
+		m := queryModel()
+		m.apply(domain.SpanUpserted{TraceID: "t3", SpanID: "d", Name: "pay", Component: "api",
+			Attributes: []domain.Attr{{Key: "card.type", Value: domain.StringValue("x")}, {Key: "card.brand", Value: domain.StringValue("y")}},
+			Resource:   domain.Resource{Attributes: []domain.Attr{{Key: "host.name", Value: domain.StringValue("h")}}}})
+		m.apply(domain.LogReceived{ID: "l", TraceID: "t3", SpanID: "d", Attributes: []domain.Attr{{Key: "retry", Value: domain.StringValue("1")}}})
+		return press(program(m, "broken = span()\ntree()"), ":", "ctrl+j")
+	}
+	for _, c := range []struct{ typed, want, listed string }{
+		{"tab", "table", ""},
+		{"where(span(name = matc", "where(span(name = match", ""},
+		{"where(bro", "where(broken", ""},
+		{`where(span(attrs = {"ca`, `where(span(attrs = {"card.`, "card.brand  card.type"},
+		{`where(log(attrs = {"re`, `where(log(attrs = {"retry`, ""},
+		{`where(span(resource = {"`, `where(span(resource = {"host.name`, ""},
+		{"zzz", "zzz", ""},
+	} {
+		// Typed as text: "tab" is also the name of a key.
+		m := open()
+		m.editor.area.InsertString(c.typed)
+		m = press(m, "tab")
+		if got := m.editor.area.Value(); got != "broken = span()\ntree()\n"+c.want || m.editor.words != c.listed {
+			t.Errorf("%s: %q, list %q", c.typed, got, m.editor.words)
+		}
+		wantScreen(t, m, c.listed)
+	}
+	if m := press(open(), "tab"); !strings.HasSuffix(m.editor.area.Value(), "\n"+indent) {
+		t.Errorf("no indent: %q", m.editor.area.Value())
+	}
+}
+
+// A copy that someone made of a pane's file is not the pane's file.
+func TestWriteLeavesACopyAlone(t *testing.T) {
+	m, file := inDir(t, queryModel())
+	m = press(m, "ctrl+s", "a.star", "enter")
+	if err := os.WriteFile(filepath.Join(m.dir, "b.star"), []byte(file("a.star")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = press(program(m, "graph()"), "ctrl+s", "ctrl+u", "w b.star", "enter")
+	if m.writer == nil || file("b.star") != file("a.star") {
+		t.Fatalf("replaced it:\n%s", file("b.star"))
+	}
+}
+
+// A change to the name while the program runs drops the write.
+func TestAChangeDropsTheWrite(t *testing.T) {
+	m, _ := inDir(t, queryModel())
+	m = press(m, "ctrl+s", "a.star")
+	next, cmd := m.Update(namedKeys["enter"])
+	m = send(press(next.(Model), "x"), cmd())
+	if _, err := os.Stat(filepath.Join(m.dir, "a.star")); err == nil || m.writer == nil {
+		t.Fatal("wrote it")
+	}
+}
+
+func TestTheWordsGoWhenTheUserTypes(t *testing.T) {
+	m := press(queryModel(), ":", "ctrl+u", "s", "tab")
+	wantScreen(t, m, "shorter_than")
+	m = press(m, "h")
+	if strings.Contains(screen(m), "shorter_than") {
+		t.Fatalf("screen:\n%s", screen(m))
 	}
 }
