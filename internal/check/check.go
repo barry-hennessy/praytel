@@ -405,14 +405,23 @@ func keys(trace string, r query.Result) []string {
 // and reports.
 func (v *View) Finish(r projection.Reader) []string {
 	v.Render(r, view.Viewport{})
+	return v.report(r, true)
+}
 
+// Interim is the report on the traces judged so far, while the run goes on.
+// A trace that breaks the check fails it. Until then the check is incomplete:
+// what it lacks can still come, and so can what breaks it.
+func (v *View) Interim(r projection.Reader) []string { return v.report(r, false) }
+
+// report decides the run-wide statements and writes the report.
+func (v *View) report(r projection.Reader, final bool) []string {
 	// What the run lost. Shed telemetry may have belonged to any trace,
 	// judged before the shed or after.
 	var lost []string
 	if v.interrupted {
 		lost = append(lost, reasonInterrupted)
 	}
-	if !v.drained {
+	if final && !v.drained {
 		lost = append(lost, reasonNoDrain)
 	}
 	if v.shed {
@@ -428,6 +437,10 @@ func (v *View) Finish(r projection.Reader) []string {
 	if len(lost) > 0 {
 		v.outcome = Incomplete
 		notes = append(notes, "incomplete run: "+strings.Join(lost, ", "))
+	}
+	if !final && v.outcome == Pass {
+		v.outcome = Incomplete
+		notes = append(notes, fmt.Sprintf("the run goes on: %d trace(s) judged", len(ids)))
 	}
 	for _, id := range ids {
 		switch v.traces[id].outcome {
@@ -451,7 +464,9 @@ func (v *View) Finish(r projection.Reader) []string {
 				n += j.anchors[i]
 			}
 		}
-		if n == 0 {
+		if n == 0 && !final {
+			notes = append(notes, selection.Format(a)+" has matched nothing yet")
+		} else if n == 0 {
 			v.outcome = Fail
 			notes = append(notes, "check never exercised: "+selection.Format(a)+" matched nothing")
 			hunts = append(hunts, hunt{sel: a, usesVars: v.usesVars[i]})
@@ -464,16 +479,25 @@ func (v *View) Finish(r projection.Reader) []string {
 	}
 	switch v.spec.Kind {
 	case plan.CheckSome:
-		if total == 0 {
+		switch {
+		case total == 0 && !final:
+			notes = append(notes, "nothing has matched "+selection.Format(v.sel)+" yet")
+		case total == 0:
 			v.outcome = Fail
 			notes = append(notes, "nothing matched "+selection.Format(v.sel))
 			hunts = append(hunts, hunt{sel: v.want})
+		case !final:
+			notes = append(notes, fmt.Sprintf("%d matched so far", total))
 		}
 	case plan.CheckCount:
-		if !v.spec.Count.Accepts(total) {
+		c := v.spec.Count
+		switch {
+		case !final && (total < c.N || c.Accepts(total)):
+			notes = append(notes, fmt.Sprintf("%d matched so far, want %s %d", total, strings.ReplaceAll(c.Op, "_", " "), c.N))
+		case !c.Accepts(total):
 			v.outcome = Fail
-			notes = append(notes, fmt.Sprintf("%d matched, want %s %d", total, strings.ReplaceAll(v.spec.Count.Op, "_", " "), v.spec.Count.N))
-			if total < v.spec.Count.N {
+			notes = append(notes, fmt.Sprintf("%d matched, want %s %d", total, strings.ReplaceAll(c.Op, "_", " "), c.N))
+			if total < c.N {
 				hunts = append(hunts, hunt{sel: v.want})
 			}
 		}

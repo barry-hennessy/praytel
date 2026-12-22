@@ -719,6 +719,52 @@ Decisions:
 - `tui.Pane` holds the program. `internal/pipeline` sets it for the panes of a
   plan.
 
+### #73: The program of a pane
+
+Checks:
+- A TUI test for each row of the table in the ticket, and for the other
+  errors: no view, a trigger or a sink, a view and checks together, an empty
+  program, a syntax error, an unknown name.
+- Tests for each key, for a program that runs two times, and for a change and
+  a change back.
+- Property: a selection in `/` shows the same spans as `where(path(s))` after
+  the stages of the pane, on random forests. The selections include `path` and
+  `within`.
+- Property: a pane of checks gives at the end the same report as `-e`. The
+  pane opens at a random event, and the ticks are random.
+- Property: a pane program makes the same stages and view as the same text in
+  `output(...)`.
+- `FuzzPaneProgram`: 45 seconds, no failure after the repairs. An error is one
+  line, and a complete program is never taken for one that continues.
+- A test counts how frequently the checks judge: not on a tick with no settled
+  or changed trace.
+
+Decisions:
+- Praytel runs a program outside the update of the TUI. If the user types or
+  presses Esc before the result arrives, praytel ignores the result.
+- `table()` and `snapshot()` can have the trigger `tick`, and thus can be a
+  pane of a plan. Without this, a pane program could not go in a file (#74).
+- Before the end of the run, a check in a pane is `INCOMPLETE` or `FAIL`. It
+  is never `PASS`, because a later trace can break it.
+- A pane of checks that opens late learns which traces were evicted and
+  whether data was shed.
+- `/` does not filter a stream or checks. A stream did not have a filter
+  before, and a filter must not change a verdict.
+- `ctrl+w` in the editor deletes a word. This is the key of the `textarea`.
+
+Departures:
+- The property tests use `internal/proptest`, as all tests in this repository
+  do now. They do not use `math/rand` directly.
+
+Notes:
+- A new stream pane gets the logs that came before it from the projection. A
+  log that got its span late has one line there, not two.
+
+Repaired:
+- The search ignored a typed space, because Bubble Tea gives it as a different
+  key type.
+- A slow frame of one pane could show in a different pane with the same view.
+
 ## Review decisions
 
 These decisions came from the review of

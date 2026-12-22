@@ -130,7 +130,7 @@ func TestLogs(t *testing.T) {
 		}
 		want := projection.Log{ID: "l", Body: "hello", TraceID: "t", SpanID: "s",
 			Source: domain.SourceOTLP, SeverityNumber: 17, SeverityText: "ERROR",
-			Attributes: []domain.Attr{{Key: "k", Value: domain.StringValue("v")}}}
+			Attributes: []domain.Attr{{Key: "k", Value: domain.StringValue("v")}}, Order: 2}
 		if got := f.Log("l"); got == nil || !reflect.DeepEqual(*got, want) {
 			t.Fatalf("Log = %+v, want %+v", got, want)
 		}

@@ -61,6 +61,8 @@ type Log struct {
 	SeverityNumber int32
 	SeverityText   string
 	Attributes     []domain.Attr
+	// Order is the arrival order of the log among spans and logs.
+	Order int
 }
 
 // Forest is the projection of one run.
@@ -205,7 +207,7 @@ func (f *Forest) Apply(ev domain.Event) {
 		f.logs[ev.ID] = &Log{
 			ID: ev.ID, Body: ev.Body, TraceID: traceID, SpanID: spanID,
 			Source: ev.Source, SeverityNumber: ev.SeverityNumber, SeverityText: ev.SeverityText,
-			Attributes: ev.Attributes,
+			Attributes: ev.Attributes, Order: f.nextOrder,
 		}
 		if ev.SpanID == "" && ev.DeclaredSpanID != "" {
 			sp := f.ensureSpan(ev.DeclaredTraceID, ev.DeclaredSpanID)
