@@ -272,6 +272,7 @@ others:
 | `A << B` | the items of `A` with an item of `B` below them |
 | `A.before(B)` | the items of `A` with a later sibling in `B` |
 | `within(A)` | the items of `A` and the spans below them |
+| `path(A)` | the items of `A` and the spans below and above them |
 | `between(A, B)` | the spans from an item of `A` down to an item of `B`, both ends included |
 | `both(A, B)` | the items of both, if the trace has items of each |
 | `count(A, at_least = N)` | the items of `A`, if the trace has that many; also `at_most` and `exactly` |
@@ -292,12 +293,26 @@ span(attrs = {"test.name": "TestDouble", "input": x}) >> span(attrs = {"output":
 copied from a plan into `-e`:
 
 ```sh
-praytel -e 'where(span(service = "checkout") >> span(status = "error")) | tree() | settled | stderr' -- ./server
+praytel -e 'where(path(span(service = "checkout") >> span(status = "error"))) | tree() | settled | stderr' -- ./server
 ```
 
-`where` shows each selected span in place: with its ancestors and
-descendants and their logs (a log query keeps only the selected logs). On
-the stream, which prints each line as it comes, `where` takes only a query
+`where` shows the selected spans and no others, each with its logs (a query
+that single logs answer keeps only the logs it selects). A span whose parent
+is not selected shows below its nearest selected ancestor, with `…` before
+its name. To see more of the tree, select more of it: `where(path(A))` shows
+each match in its place, and `where(between(A, B))` one part of a run, which
+makes a golden that a new span elsewhere does not change
+([an example](../../demo/checks/charge.star)). A function from a selection to
+a larger one is a lens of your own, and a script can `load()` it:
+
+```python
+def with_callers(m):
+    return m | span() << m
+
+output(where(with_callers(span(status = "error"))) | tree() | final | stdout)
+```
+
+On the stream, which prints each line as it comes, `where` takes only a query
 that one log decides, such as `log(source = "stderr")`.
 
 ## Checks
@@ -321,8 +336,8 @@ end, and gives `name = "..."` or its own text as its name:
 praytel -e demo/checks/shop.star -- sh -c 'cd demo/workloads/shop && go run .'
 ```
 
-The **anchor rule**: the left side of each `>>` and `<<`, the argument of `child_of` and
-`within`, both ends of `between`, and the first
+The **anchor rule**: the left side of each `>>` and `<<`, the argument of `child_of`,
+`within` and `path`, both ends of `between`, and the first
 argument of `every` and `always`, must match at least once in the run, or the check fails
 with `check never exercised`. A span renamed in the code then fails the
 check instead of passing it with nothing to judge. To say something never

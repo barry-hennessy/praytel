@@ -6,11 +6,11 @@ import (
 	"github.com/barry-hennessy/praytel/internal/projection"
 )
 
-// Path is the "path" view of a result: the selected spans with their
-// ancestors and descendants, so a match is shown in its place in the tree.
-func (t *Trace) Path(r Result) map[string]bool {
-	keep := t.withBelow(r.Spans)
-	maps.Copy(keep, t.withAbove(r.Spans))
+// path is the spans of set with their ancestors and descendants, so a match
+// is shown in its place in the tree.
+func (t *Trace) path(set map[string]bool) map[string]bool {
+	keep := t.withBelow(set)
+	maps.Copy(keep, t.withAbove(set))
 	return keep
 }
 

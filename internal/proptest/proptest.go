@@ -317,7 +317,7 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 		ops = append(ops, "~")
 	}
 	if !q.Local {
-		ops = append(ops, "both", "child_of", ">>", "child_of", ">>", "after", "<<", "<<", "before", "within", "between", "count")
+		ops = append(ops, "both", "child_of", ">>", "child_of", ">>", "after", "<<", "<<", "before", "within", "path", "between", "count")
 	}
 	l, r := func() query.Expr { return expr(t, q, depth-1) }, func() query.Expr { return expr(t, q, depth-1) }
 	switch pick(t, "operator", ops) {
@@ -339,6 +339,8 @@ func expr(t *rapid.T, q Queries, depth int) query.Expr {
 		return query.Before{X: l(), Later: r()}
 	case "within":
 		return query.Within{X: l()}
+	case "path":
+		return query.Path{X: l()}
 	case "between":
 		return query.Between{From: l(), To: r()}
 	case "count":

@@ -269,7 +269,8 @@ func parseFilter(text string) (query.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return e, query.CheckVars(e)
+	// A search shows each match in its place in the tree.
+	return query.Path{X: e}, query.CheckVars(e)
 }
 
 // fuzzyQuery is the search for fuzzy matching: empty in query mode.
@@ -927,10 +928,15 @@ func (m Model) renderSpan(s treeSpan, h spanHighlight) []string {
 	// The status symbol takes the span's own column on its header row: the
 	// top cell of its bar, or the cell left blank for a span with no bar.
 	symbol, style := m.state(sp)
+	gap := ""
+	if sp.Elided {
+		gap = elidedMark
+	}
 	header := fmt.Sprintf(
-		"%s%s %s",
+		"%s%s %s%s",
 		bars(ancestors, false),
 		style.Render(symbol),
+		gap,
 		styleSegments(spanLabel(sp), h.label, lipgloss.NewStyle(), matchHighlightStyle),
 	)
 	if !m.plain {
@@ -958,6 +964,10 @@ func (m Model) renderSpan(s treeSpan, h spanHighlight) []string {
 	}
 	return append(lines, m.spanRule(trail, sp.Closed))
 }
+
+// elidedMark stands before the name of a span that shows below an ancestor
+// which is not its parent: a where stage hides the spans between them.
+const elidedMark = "… "
 
 // detailIndent sets a span's attributes and logs one stop in from its
 // header, so the header is the only thing on the span's own bar.

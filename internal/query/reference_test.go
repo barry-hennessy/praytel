@@ -89,7 +89,7 @@ func TestPropThePathViewIsTheMatchItsAncestorsAndItsDescendants(t *testing.T) {
 	proptest.Check(t, aRunAndAQuery, func(t *rapid.T, g aRunAndQueries) {
 		for trace, tr := range g.traces {
 			selected := query.Eval(g.a, tr)
-			got := tr.Path(selected)
+			got := query.Eval(query.Path{X: g.a}, tr).Spans
 
 			if want := proptest.ReferencePath(g.forest, trace, selected.Spans); !maps.Equal(got, want) {
 				g.broken(t, trace, "the path view of %s is [%s], want [%s]", show(selected), ids(got), ids(want))
@@ -145,7 +145,8 @@ func TestPropBeforeIsTheMirrorOfAfter(t *testing.T) {
 	})
 }
 
-// "within(a) is a | a >> span(), and between(a, b) is
+// "within(a) is a | a >> span(), path(a) is a | a >> span() | span() << a,
+// and between(a, b) is
 // (a | a >> span()) & (b | span() << b)."
 func TestPropTheShorthandsAreTheirLongForms(t *testing.T) {
 	proptest.Check(t, aRunAndTwoQueries, func(t *rapid.T, g aRunAndQueries) {
@@ -154,6 +155,7 @@ func TestPropTheShorthandsAreTheirLongForms(t *testing.T) {
 		reaches := query.Either{L: g.b, R: query.Above{X: all, Below: g.b}}
 		for name, forms := range map[string][2]query.Expr{
 			"within(A)":     {query.Within{X: g.a}, within},
+			"path(A)":       {query.Path{X: g.a}, query.Either{L: within, R: query.Above{X: all, Below: g.a}}},
 			"between(A, B)": {query.Between{From: g.a, To: g.b}, query.Inter{L: within, R: reaches}},
 		} {
 			short, long := g.selects(forms[0]), g.selects(forms[1])

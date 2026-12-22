@@ -10,7 +10,9 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
+	"github.com/barry-hennessy/praytel/internal/render/tui"
 	"github.com/barry-hennessy/praytel/internal/stage"
+	"github.com/barry-hennessy/praytel/internal/view"
 )
 
 // shop is two traces: an order that fails in the database, and a health
@@ -61,15 +63,20 @@ func ids(r projection.Reader) (spans, logs string) {
 	return strings.Join(s, " "), strings.Join(l, " ")
 }
 
-func TestWhereLensIsThePathView(t *testing.T) {
+func TestWhereLensShowsTheSelection(t *testing.T) {
 	cases := map[string][2]string{
-		// The match, its ancestors and descendants, and their logs.
-		`span(name = "pay")`: {"db front pay", "l1"},
-		// Structure: errors below the API.
-		`span(component = "api") >> span(status = "error")`: {"db front pay", "l1"},
-		// A log query keeps only the logs it selects.
-		`log(source = "stdout")`: {"audit front h", "l2 l3"},
-		`span(name = "nope")`:    {"", ""},
+		// The match only, and its logs.
+		`span(name = "pay")`: {"pay", ""},
+		`span(component = "api") >> span(status = "error")`: {"db", "l1"},
+		// In its place: with its ancestors and descendants and their logs.
+		`path(span(name = "pay"))`:     {"db front pay", "l1"},
+		`within(span(name = "pay"))`:   {"db pay", "l1"},
+		`span() << span(name = "pay")`: {"front", ""},
+		// A query of single logs keeps only the logs it selects.
+		`log(source = "stdout")`:       {"audit h", "l2 l3"},
+		`path(log(source = "stdout"))`: {"audit front h", "l2 l3"},
+		`path(log(source = "stderr"))`: {"db front pay", "l1"},
+		`span(name = "nope")`:          {"", ""},
 	}
 	for q, want := range cases {
 		r := lensed(t, q)
@@ -99,6 +106,8 @@ func TestWhereLensKeepsLogsOffSpans(t *testing.T) {
 		domain.LogReceived{ID: "quiet", TraceID: "run", SpanID: "proc", Body: "starting", Source: domain.SourceStdout},
 		domain.LogReceived{ID: "named", Body: "lost span", Source: domain.SourceStderr,
 			DeclaredTraceID: "gone", DeclaredSpanID: "s1"},
+		// On the path of l1, and not selected with it.
+		domain.LogReceived{ID: "beside", TraceID: "order", SpanID: "pay", Body: "paying", Source: domain.SourceStdout},
 	) {
 		f.Apply(ev)
 	}
@@ -119,8 +128,11 @@ func TestWhereLensKeepsLogsOffSpans(t *testing.T) {
 	if got, want := shown(`log(source = "stderr")`), []string{"l1", "loose", "named"}; !slices.Equal(got, want) {
 		t.Fatalf("log query: shown %v, want %v", got, want)
 	}
+	if got, want := shown(`path(log(source = "stderr"))`), []string{"l1", "loose", "named"}; !slices.Equal(got, want) {
+		t.Fatalf("log query in its place: shown %v, want %v", got, want)
+	}
 	// A span query shows nothing that is not on its path.
-	if got, want := shown(`span(name = "pay")`), []string{"l1"}; !slices.Equal(got, want) {
+	if got, want := shown(`path(span(name = "pay"))`), []string{"beside", "l1"}; !slices.Equal(got, want) {
 		t.Fatalf("span query: shown %v, want %v", got, want)
 	}
 }
@@ -159,6 +171,98 @@ func TestWhereOnEventsKeepsSelectedLogs(t *testing.T) {
 	for _, want := range []string{"SpanUpserted", "SpanParentLinked", "DrainComplete"} {
 		if !types[want] {
 			t.Fatalf("%s did not pass: %v", want, slices.Collect(maps.Keys(types)))
+		}
+	}
+}
+
+// A span whose parent is hidden shows below its nearest ancestor on show,
+// with a mark; the forest does not change.
+func TestWhereLensReconnects(t *testing.T) {
+	q := `span(name = "POST /order") | span(status = "error")`
+	r := lensed(t, q)
+	if db := r.Span("order", "db"); db.ParentID != "front" || !db.Elided {
+		t.Fatalf("db is below %q, marked %t", db.ParentID, db.Elided)
+	}
+	if front := r.Span("order", "front"); front.ParentID != "" || front.Elided {
+		t.Fatalf("front is below %q, marked %t", front.ParentID, front.Elided)
+	}
+	// With no ancestor on show the span is a root, and there is no parent
+	// for a mark to be about.
+	if db := lensed(t, `span(status = "error")`).Span("order", "db"); db.ParentID != "" || db.Elided {
+		t.Fatalf("db is below %q, marked %t", db.ParentID, db.Elided)
+	}
+
+	const want = `# praytel-snapshot v1
+## tree
+◐ api.POST /order
+┆ ──────────────────────────────────────────────────────────────────────────────
+┆ ◐ … db.insert`
+	v := tui.NewSnapshotView(tui.SnapshotOptions{Tree: true})
+	if got := strings.Join(v.Render(r, view.Viewport{}), "\n"); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Below a span that never arrived nobody knows what is on show: the span
+// keeps the parent it named, and a snapshot reports it.
+func TestWhereLensKeepsAMissingParent(t *testing.T) {
+	f := projection.New()
+	for _, ev := range []domain.Event{
+		domain.LogReceived{ID: "l", DeclaredTraceID: "t", DeclaredSpanID: "placeholder", Body: "named only by a log"},
+		domain.SpanUpserted{TraceID: "t", SpanID: "a", Name: "a"},
+		domain.SpanUpserted{TraceID: "t", SpanID: "b", Name: "b"},
+		domain.SpanUpserted{TraceID: "t", SpanID: "c", Name: "c"},
+		domain.SpanParentLinked{TraceID: "t", SpanID: "a", ParentSpanID: "placeholder"},
+		domain.SpanParentLinked{TraceID: "t", SpanID: "b", ParentSpanID: "a"},
+		domain.SpanParentLinked{TraceID: "t", SpanID: "c", ParentSpanID: "gone"},
+	} {
+		f.Apply(ev)
+	}
+	r := where(t, `span(name = "b") | span(name = "c")`).Lens(f)
+	if b, c := r.Span("t", "b"), r.Span("t", "c"); b.ParentID != "a" || b.Elided || c.ParentID != "gone" || c.Elided {
+		t.Fatalf("b %+v\nc %+v", b, c)
+	}
+	v := tui.NewSnapshotView(tui.SnapshotOptions{Tree: true})
+	v.Render(r, view.Viewport{})
+	if got := strings.Join(v.Problems(), "; "); !strings.Contains(got, "2 span(s) name a parent that never arrived") {
+		t.Fatalf("problems %q", got)
+	}
+}
+
+// Two branches that differ only in where a span is hidden have a fixed
+// order.
+func TestBranchesThatDifferInAMarkHaveAFixedOrder(t *testing.T) {
+	branch := func(id string, hidden bool) []domain.Event {
+		span := func(id, name, parent string) []domain.Event {
+			return []domain.Event{
+				domain.SpanUpserted{TraceID: "t", SpanID: id, Name: name},
+				domain.SpanParentLinked{TraceID: "t", SpanID: id, ParentSpanID: parent},
+				domain.SpanClosed{TraceID: "t", SpanID: id},
+			}
+		}
+		evs := span("top"+id, "top", "root")
+		parent := "top" + id
+		if hidden {
+			evs = append(evs, span("mid"+id, "mid", parent)...)
+			parent = "mid" + id
+		}
+		return append(evs, span("leaf"+id, "leaf", parent)...)
+	}
+	draw := func(branches ...[]domain.Event) string {
+		f := projection.New()
+		f.Apply(domain.SpanUpserted{TraceID: "t", SpanID: "root", Name: "root"})
+		for _, evs := range branches {
+			for _, ev := range evs {
+				f.Apply(ev)
+			}
+		}
+		v := tui.NewSnapshotView(tui.SnapshotOptions{Tree: true})
+		return strings.Join(v.Render(where(t, `~span(name = "mid")`).Lens(f), view.Viewport{}), "\n")
+	}
+	one := draw(branch("1", true), branch("2", false))
+	for range 20 { // the lens gives its spans in no order
+		if other := draw(branch("2", false), branch("1", true)); one != other {
+			t.Fatalf("one order:\n%s\nanother:\n%s", one, other)
 		}
 	}
 }
