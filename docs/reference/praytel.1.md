@@ -222,50 +222,27 @@ praytel -e '[ tree()   | tick  | pane("calls"),
 
 ## Queries
 
-A query selects spans and logs within one trace at a time:
+A query selects spans and logs within one trace at a time. It is Starlark,
+made with two builders and joined with operators:
 
-```text
-span{ resource.service.name = "checkout" && span:status = error }
-log{ log:body *= "connection refused" && log:severity >= 17 }
-span{ span:component = "frontend" } >> span{ span:status = error }
+```python
+span(service = "checkout", status = "error")
+log(body = contains("connection refused"), severity = ge(17))
+span(component = "frontend") >> span(status = "error")
 ```
 
-Inside `{}`, conditions on one record join with `&&`, `||`, `!` and
-parentheses. Fields are `span:name`, `span:status` (`unset`, `ok`,
-`error`), `span:kind` (`server`, `client`, …), `span:component`, `span:id`,
-`span:parent_id`, `trace:id`, `log:body`, `log:source` (`stdout`, `stderr`,
-`otlp`), `log:severity`, `log:severity_text`; and attributes as `span.KEY`,
-`log.KEY`, `resource.KEY` or a bare `KEY` of the record. Comparisons are
-`=`, `!=`, `<`, `<=`, `>`, `>=`, `=~` / `!~` (anchored regular
-expressions) and `*=` (contains). Types do not convert: `500` is not
-`"500"`. `exists(FIELD)` tests for a field.
-
-Between selections: `A && B` (the trace has both), `A || B` (either),
-`A & B` (items in both), `!A` (spans not in A), `A > B` (B whose parent is
-in A), `A >> B` (B below A) and `A ~> B` (B with an earlier sibling in A).
-`count(A) >= N` keeps the items of `A` only if the trace has that many
-(`=`, `!=`, `<`, `<=`, `>`, `>=`).
-
-`span:duration` and `trace:duration` compare with durations: `200ms`,
-`1.5s`, `1h30m`. A variable `$x` binds to the value it first meets on the
-left of `>`, `>>` or `~>`, once per span there, and the right side can use
-it in arithmetic (`+ - * /`). Only `field = $x` in a single `span{…}` on the
-left binds, and the right side must use what it binds; any other variable
-is an error (`nothing binds $x`), since it would match every value:
-
-```text
-span{ test.name = "TestDouble" && input = $x } >> span{ output = $x * 2 }
-```
-
-In `-e`, `where(...)` takes a query string or a selection made with these
-builders. Every condition of one builder holds on the same record:
+Every condition of one builder holds on the same record:
 
 | Builder | Keywords |
 |---|---|
 | `span(...)` | `name`, `service`, `component`, `kind`, `status`, `duration`, `trace_id`, `attrs = {...}`, `resource = {...}` |
 | `log(...)` | `body`, `source`, `severity`, `severity_text`, `trace_id`, `attrs = {...}` |
 
-`service` is the resource attribute `service.name`. A condition is a string or
+`status` is `unset`, `ok` or `error`; `kind` is `unspecified`, `internal`,
+`server`, `client`, `producer` or `consumer`; `source` is `stdout`, `stderr`
+or `otlp`. `service` is the resource attribute `service.name`, and `attrs` and
+`resource` take any key. Types do not convert: `500` is not `"500"`. A
+duration is text such as `"200ms"`, `"1.5s"` or `"1h30m"`. A condition is a string or
 a number, which the field equals, a variable `var("x")`, or a matcher:
 
 | Matcher | Holds when the field |
@@ -280,9 +257,32 @@ a number, which the field equals, a variable `var("x")`, or a matcher:
 | `~M` | does not match `M`, or is not there |
 | `M & N`, `M \| N` | matches both, or either |
 
-`span(name = not match("x"))` is an error: `not` makes a bool. Selections join
-with `&`, `|`, `>>`, `~`, `b.child_of(a)`, `b.after(a)`, `both(a, b)` and
-`count(a, at_least = N, at_most = M)` (or `exactly = N`):
+`span(name = not match("x"))` is an error: `not` makes a bool. These make a
+new selection from others:
+
+| Selection | Selects |
+|---|---|
+| `A & B`, `A \| B` | the items in both, or in either |
+| `~A` | the spans not in `A` |
+| `A >> B` | the items of `B` below one of `A` |
+| `B.child_of(A)` | the items of `B` whose parent is in `A` |
+| `B.after(A)` | the items of `B` with an earlier sibling in `A` |
+| `both(A, B)` | the items of both, if the trace has items of each |
+| `count(A, at_least = N)` | the items of `A`, if the trace has that many; also `at_most` and `exactly` |
+
+A variable binds to the value it first meets on the left of `>>` (or in
+`child_of` or `after`), once per span there, and the other side can use it in
+arithmetic (`+ - * /`). Only a field equal to it in a single `span(...)` binds
+it, and the other side must use what is bound; any other variable is an error
+(`nothing binds var("x")`), since it would match every value:
+
+```python
+x = var("x")
+span(attrs = {"test.name": "TestDouble", "input": x}) >> span(attrs = {"output": x * 2})
+```
+
+`--print-plan` writes a selection as the calls that make it, so it can be
+copied from a plan into `-e`:
 
 ```sh
 praytel -e 'where(span(service = "checkout") >> span(status = "error")) | tree() | settled | stderr' -- ./server
@@ -314,7 +314,7 @@ end, and gives `name = "..."` or its own text as its name:
 praytel -e demo/checks/shop.star -- sh -c 'cd demo/workloads/shop && go run .'
 ```
 
-The **anchor rule**: the left side of each `>` and `>>`, and the first
+The **anchor rule**: the left side of each `>>`, the argument of `child_of`, and the first
 argument of `every` and `always`, must match at least once in the run, or the check fails
 with `check never exercised`. A span renamed in the code then fails the
 check instead of passing it with nothing to judge. To say something never
@@ -353,12 +353,14 @@ every(span(kind = "server"), has = at_most(10, span(attrs = {"db.system": "postg
 ```
 
 `table(SELECTION, columns = [...])` writes one row per selected span, with
-the fields of its columns (`span:name`, `span:duration`, `test.name`, …):
-tab-separated under a header, or JSON objects with `--format=ndjson`. Rows
+the fields of its columns: tab-separated under a header, or JSON objects
+with `--format=ndjson`. A column is a keyword of `span(...)` (`name`,
+`service`, `component`, `kind`, `status`, `duration`, `trace_id`), `id`,
+`parent_id`, `trace_duration`, or a key as `attrs.KEY` or `resource.KEY`. Rows
 are sorted, so a table can be a golden:
 
 ```sh
-praytel -e 'table(span(name = "test.TestDouble"), columns = ["input", "output"]) | final | file("testdata/double.tsv")' -- go test -count=1 .
+praytel -e 'table(span(name = "test.TestDouble"), columns = ["attrs.input", "attrs.output"]) | final | file("testdata/double.tsv")' -- go test -count=1 .
 ```
 
 ## Exit status

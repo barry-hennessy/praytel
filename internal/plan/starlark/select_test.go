@@ -50,7 +50,7 @@ func TestThePlanHoldsCanonicalText(t *testing.T) {
 // The errors of the builders themselves are internal/selection's.
 func TestWhereNeedsASelection(t *testing.T) {
 	cases := map[string]string{
-		`span(status = "broken")`: "is one of",
+		`span(status = "broken")`: "want one of",
 		`42`:                      "where: want a selection such as span(",
 		`"span()"`:                "where: a query is not text: make a selection such as span(name = \"GET\"",
 		`span().child_of("x")`:    "child_of: a query is not text",

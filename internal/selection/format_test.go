@@ -123,21 +123,18 @@ func anyQueryAndRun(t *rapid.T) aQueryAndARun {
 	return aQueryAndARun{proptest.AnyQuery(t), proptest.Events(t, proptest.Shape{Awkward: true})}
 }
 
-// The canonical text and the query text of a tree select the same.
-func TestPropCanonicalTextSelectsWhatTheQueryTextDoes(t *testing.T) {
+// The tree from the canonical text also selects the same: the parts that
+// SameQuery cannot see, such as a compiled pattern, are there.
+func TestPropCanonicalTextSelectsTheSame(t *testing.T) {
 	proptest.Check(t, anyQueryAndRun, func(t *rapid.T, g aQueryAndARun) {
 		canonical, err := selection.Parse(selection.Format(g.query))
 		if err != nil {
 			t.Fatal(err)
 		}
-		old, err := query.Parse(query.Format(g.query))
-		if err != nil {
-			t.Fatal(err)
-		}
 		for id, tr := range query.TracesOf(proptest.Forest(g.events)) {
-			a, b := query.Eval(canonical, tr), query.Eval(old, tr)
+			a, b := query.Eval(canonical, tr), query.Eval(g.query, tr)
 			if !maps.Equal(a.Spans, b.Spans) || !maps.Equal(a.Logs, b.Logs) {
-				t.Fatalf("%s in trace %s: %v, as query text %v", selection.Format(g.query), id, a, b)
+				t.Fatalf("%s in trace %s: %v, before %v", selection.Format(g.query), id, a, b)
 			}
 		}
 	})

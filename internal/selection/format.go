@@ -188,7 +188,7 @@ func formatMatcher(p query.Pred, outer int, alone bool) string {
 		if p.Op == query.Eq && alone && p.Value.Kind != query.Bool {
 			return v
 		}
-		name := matcherNames[p.Op]
+		name := p.Op.String()
 		if p.Value.Kind == query.Duration {
 			switch p.Op {
 			case query.Gt:
@@ -200,11 +200,6 @@ func formatMatcher(p query.Pred, outer int, alone bool) string {
 		return name + "(" + v + ")"
 	}
 	return fmt.Sprintf("<%T>", p)
-}
-
-var matcherNames = map[query.Op]string{
-	query.Eq: "eq", query.Gt: "gt", query.Ge: "ge", query.Lt: "lt", query.Le: "le",
-	query.Re: "match", query.Contains: "contains",
 }
 
 func formatValue(v query.Value) string {

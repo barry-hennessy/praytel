@@ -3,7 +3,6 @@ package proptest
 import (
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
@@ -230,27 +229,13 @@ func (w refTrace) counts(e query.Count, env refEnv) bool {
 func onlyLogs(e query.Expr) bool {
 	switch e := e.(type) {
 	case query.Select:
-		return e.Kind == query.KindLog && !readsTraceDuration(e.Pred)
+		return e.Kind == query.KindLog
 	case query.Either:
 		return onlyLogs(e.L) && onlyLogs(e.R)
 	case query.Inter:
 		return onlyLogs(e.L) && onlyLogs(e.R)
 	case query.Not:
 		return onlyLogs(e.X)
-	}
-	return false
-}
-
-func readsTraceDuration(p query.Pred) bool {
-	switch p := p.(type) {
-	case *query.Cmp:
-		return p.Field == query.Field{Scope: "trace", Intrinsic: true, Name: "duration"}
-	case query.PNot:
-		return readsTraceDuration(p.P)
-	case query.PAnd:
-		return readsTraceDuration(p.L) || readsTraceDuration(p.R)
-	case query.POr:
-		return readsTraceDuration(p.L) || readsTraceDuration(p.R)
 	}
 	return false
 }
@@ -281,10 +266,6 @@ func (w refTrace) spanField(sp *projection.Span) refField {
 			return refText(sp.Name)
 		case "span component":
 			return refText(sp.Component)
-		case "span id":
-			return refText(sp.ID)
-		case "span parent_id":
-			return domain.StringValue(sp.ParentID), sp.ParentID != ""
 		case "span status":
 			return refText([]string{"unset", "ok", "error"}[sp.Status])
 		case "span kind":
@@ -293,20 +274,6 @@ func (w refTrace) spanField(sp *projection.Span) refField {
 			return domain.Int64Value(int64(sp.End.Sub(sp.Start))), !sp.Start.IsZero() && !sp.End.IsZero()
 		case "trace id":
 			return refText(sp.TraceID)
-		case "trace duration":
-			var starts, ends []time.Time
-			for _, sp := range w.spans {
-				if !sp.Start.IsZero() && !sp.End.IsZero() {
-					starts, ends = append(starts, sp.Start), append(ends, sp.End)
-				}
-			}
-			longest := time.Duration(0)
-			for _, s := range starts {
-				for _, e := range ends {
-					longest = max(longest, e.Sub(s))
-				}
-			}
-			return domain.Int64Value(int64(longest)), len(starts) > 0
 		}
 		return domain.Value{}, false
 	}
@@ -342,8 +309,8 @@ func refMatches(p query.Pred, get refField, env refEnv) bool {
 }
 
 // refHolds reports whether p holds for a record, and env with the variables
-// that p bound: field = $x, with no value for $x yet, holds for any value of
-// the field and gives it to $x. A side that does not hold binds nothing, and
+// that p bound: a field equal to var("x"), with no value yet, holds for any value of
+// the field and gives it to the variable. A side that does not hold binds nothing, and
 // neither does ~.
 func refHolds(p query.Pred, get refField, env refEnv) (refEnv, bool) {
 	switch p := p.(type) {
@@ -438,8 +405,8 @@ func refCompare(have domain.Value, op query.Op, want domain.Value) bool {
 	hs, hIsString := have.AsString()
 	ws, wIsString := want.AsString()
 	switch op {
-	case query.Re, query.NRe:
-		return hIsString && regexp.MustCompile("^(?:"+ws+")$").MatchString(hs) == (op == query.Re)
+	case query.Re:
+		return hIsString && regexp.MustCompile("^(?:"+ws+")$").MatchString(hs)
 	case query.Contains:
 		return hIsString && strings.Contains(hs, ws)
 	}
@@ -449,22 +416,20 @@ func refCompare(have domain.Value, op query.Op, want domain.Value) bool {
 	hb, hIsBool := have.AsBool()
 	wb, wIsBool := want.AsBool()
 	if hIsBool && wIsBool {
-		return (op == query.Eq) == (hb == wb) && (op == query.Eq || op == query.Ne)
+		return op == query.Eq && hb == wb
 	}
 	x, xok := refNumber(have)
 	y, yok := refNumber(want)
 	if xok && yok {
 		return refOrder(x, y, op)
 	}
-	return op == query.Ne
+	return false
 }
 
 func refOrder(x, y float64, op query.Op) bool {
 	switch op {
 	case query.Eq:
 		return x == y
-	case query.Ne:
-		return x != y
 	case query.Gt:
 		return x > y
 	case query.Ge:
