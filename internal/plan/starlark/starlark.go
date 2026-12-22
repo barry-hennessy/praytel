@@ -42,7 +42,7 @@ func Compile(src, dir string, w io.Writer) (plan.Plan, error) {
 	} else {
 		err = c.snippet("-e", src)
 	}
-	if err != nil {
+	if err := errors.Join(err, c.env.BoolUses()); err != nil {
 		return plan.Plan{}, err
 	}
 	return c.finish()
@@ -100,14 +100,27 @@ func (c *compiler) thread(name string, collect bool) *sl.Thread {
 
 func (c *compiler) snippet(name, src string) error {
 	if _, err := fileOptions.ParseExpr(name, src, 0); err == nil {
-		v, err := sl.EvalOptions(fileOptions, c.thread(name, true), name, src, c.predeclared)
-		if err != nil {
-			return scriptError(err)
-		}
-		return c.addValue(v, syntax.MakePosition(&name, 1, 1))
+		th := c.thread(name, true)
+		return c.env.Run(th, func() error {
+			v, err := sl.EvalOptions(fileOptions, th, name, src, c.predeclared)
+			if err != nil {
+				return scriptError(err)
+			}
+			return c.addValue(v, syntax.MakePosition(&name, 1, 1))
+		})
 	}
-	_, err := sl.ExecFileOptions(fileOptions, c.thread(name, true), name, src, c.predeclared)
+	_, err := c.exec(name, src, true)
 	return scriptError(err)
+}
+
+// exec runs a program; collect lets it declare outputs and checks.
+func (c *compiler) exec(name string, src any, collect bool) (globals sl.StringDict, err error) {
+	th := c.thread(name, collect)
+	err = c.env.Run(th, func() (err error) {
+		globals, err = sl.ExecFileOptions(fileOptions, th, name, src, c.predeclared)
+		return err
+	})
+	return globals, err
 }
 
 func (c *compiler) file(p string) error {
@@ -120,7 +133,7 @@ func (c *compiler) file(p string) error {
 	if err != nil {
 		return fmt.Errorf("--execute %s: %w", p, err)
 	}
-	_, err = sl.ExecFileOptions(fileOptions, c.thread(p, true), p, src, c.predeclared)
+	_, err = c.exec(p, src, true)
 	return scriptError(err)
 }
 
@@ -142,7 +155,7 @@ func (c *compiler) load(_ *sl.Thread, name string) (sl.StringDict, error) {
 	c.modules[clean] = m
 	src, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(clean)))
 	if err == nil {
-		m.globals, err = sl.ExecFileOptions(fileOptions, c.thread(clean, false), clean, src, c.predeclared)
+		m.globals, err = c.exec(clean, src, false)
 	}
 	m.err, m.loading = err, false
 	return m.globals, m.err
@@ -150,8 +163,14 @@ func (c *compiler) load(_ *sl.Thread, name string) (sl.StringDict, error) {
 
 func (c *compiler) addValue(v sl.Value, pos syntax.Position) error {
 	switch v := v.(type) {
-	case sl.NoneType, *count:
-		// A count declared itself when it was made.
+	case sl.NoneType:
+		return nil
+	case *check:
+		// A check declared itself when it was made, except in a module.
+		if v.decl == nil {
+			v.decl = &located{out: checkOutput(v.spec), pos: pos}
+			c.outputs = append(c.outputs, v.decl)
+		}
 		return nil
 	case *part:
 		o, err := v.output()

@@ -570,6 +570,27 @@ Departures:
 - `design/IDEAS.md` still shows the old text. It is a list of ideas from before
   the design, and it tells agents to ignore it.
 
+### #69: Refuse `and`, `or` and `not`
+
+Checks:
+- `and`, `or`, `not`, `if`, `bool()`, `any()` and the `if` of a comprehension
+  on a selection, a matcher, a variable, a check and an output give the error.
+  Snippets, files, modules, functions from a module, and `selection.Parse` are
+  tested.
+- `Parse` rejects each text that makes such a record, so the property of #66
+  (canonical text makes its tree) also shows that canonical text makes none.
+
+Notes:
+- The message has the line and the column. The frame of the running thread
+  gives them. The column is that of the last call or name in the value, for
+  example the `(` of `span(...)`, because that is the last instruction that
+  Starlark did.
+- If the use causes a different error, a script gives the two errors. `Parse`
+  gives only the use.
+- `never`, `some`, `every` and `always` now return a check, not `None`. A check
+  that a module makes with `at_least`, `at_most` or `exactly` joins the plan
+  when the script gives it to `output`. Before, it was lost with no error.
+
 ## Review decisions
 
 These decisions came from the review of

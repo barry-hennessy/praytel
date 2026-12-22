@@ -257,8 +257,10 @@ a number, which the field equals, a variable `var("x")`, or a matcher:
 | `~M` | does not match `M`, or is not there |
 | `M & N`, `M \| N` | matches both, or either |
 
-`span(name = not match("x"))` is an error: `not` makes a bool. These make a
-new selection from others:
+`and`, `or`, `not` and `if` work on booleans only: Starlark would take
+`a and b` as `b`, so using them on a selection, a matcher, a check or an output
+is an error that names `&`, `|` and `~`. These make a new selection from
+others:
 
 | Selection | Selects |
 |---|---|

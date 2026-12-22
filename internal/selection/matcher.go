@@ -27,11 +27,16 @@ var (
 	_ sl.HasUnary  = Matcher{}
 )
 
-func (m Matcher) String() string        { return "matcher" }
+func (m Matcher) String() string        { return formatMatcher(m.pred, precLowest, false) }
 func (m Matcher) Type() string          { return "matcher" }
 func (m Matcher) Freeze()               {}
-func (m Matcher) Truth() sl.Bool        { return sl.True }
 func (m Matcher) Hash() (uint32, error) { return 0, errors.New("unhashable: matcher") }
+
+// Truth is asked by and, or, not and if, which do not work on a matcher.
+func (m Matcher) Truth() sl.Bool {
+	m.env.UsedAsBool("matcher", m.String())
+	return sl.True
+}
 
 // Unary: ~m holds on each record where m does not, also one without the
 // field. It is the only negation, and ~~m is m.
