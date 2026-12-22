@@ -64,3 +64,27 @@ func TestNPlusOne(t *testing.T) {
 		t.Fatalf("%s\n%s", v.Outcome(), strings.Join(lines, "\n"))
 	}
 }
+
+// An anchor inside has can use the variables of every's anchor.
+func TestAnAnchorSeesTheVariables(t *testing.T) {
+	c := plan.Check{Kind: plan.CheckEvery, Anchor: `span(name = "Orders.Create", attrs = {"order.id": var("o")})`,
+		Select: `span(name = "Orders.Place", attrs = {"items": ge(1), "of": ~eq(var("o"))}) >> span(name = "Gateway.Charge")`}
+	_, lines := judge(t, c, orders())
+	if report := strings.Join(lines, "\n"); strings.Contains(report, "never exercised") {
+		t.Fatalf("report:\n%s", report)
+	}
+	c = plan.Check{Kind: plan.CheckEvery, Anchor: `span(attrs = {"items": var("n")})`,
+		Select: `span(name = "Orders.Place", attrs = {"items": var("n") * 2}) >> span()`}
+	_, lines = judge(t, c, orders())
+	report := strings.Join(lines, "\n")
+	for _, want := range []string{"never exercised", `attrs["items"]: want var("n") * 2 = 2, got 1`} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("report lacks %q:\n%s", want, report)
+		}
+	}
+	c.Select = `span(attrs = {"items": var("n") * 1}) >> span(name = "Gateway.Charge")`
+	_, lines = judge(t, c, orders())
+	if report := strings.Join(lines, "\n"); strings.Contains(report, "never exercised") {
+		t.Fatalf("report:\n%s", report)
+	}
+}
