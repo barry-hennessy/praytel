@@ -801,6 +801,34 @@ Limits:
   terminal. The file of a pane of checks is for `praytel -e`.
 - Praytel does not ask when you quit with a changed program.
 
+### #75: Guide, reference and recordings
+
+Checks:
+- `TestQueryGuide` runs each block of `docs/guides/queries.md` against the shop
+  demo: a selection selects something, a program runs, and a command gives the
+  output that the guide shows.
+- The commands that open the TUI are in the recording `starlark-queries`.
+- `charge.star` in the guide is the same file as in the recording
+  `golden-between`. The test compares them.
+
+Decisions:
+- The guide came from the branch `design-starlark-queries`. These parts of it
+  were not correct: `:` is the editor of a pane and `/` is the filter; the
+  example joined a matcher to a selection; the shop gives the status `unset` to
+  a payment that did not fail, and not `ok`; the output did not show all the
+  selected spans.
+- A snippet that continues on a second line needs a bracket around it. The guide
+  has it on one line.
+
+Departures:
+- The two recordings were not made with Dagger. The machine could not get the
+  Dagger engine or the VHS image. They were made from the same tapes with VHS
+  v0.10.0 and ttyd 1.7.4. They have no stamp, because a stamp says that
+  `make docs` made the recording.
+- Thus `make docs-check` does not pass. It did not pass before this milestone:
+  the other three recordings have no stamp. `make docs-refresh` on a machine
+  with Dagger records all five and writes the stamps.
+
 ## Review decisions
 
 These decisions came from the review of
