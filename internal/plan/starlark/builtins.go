@@ -17,6 +17,7 @@ import (
 // part is an output or a piece of one. The | operator joins parts; an
 // output has stages, exactly one view, one trigger and one sink.
 type part struct {
+	env    *selection.Env
 	stages []plan.Stage
 	view   *plan.View
 	emit   plan.Trigger
@@ -33,8 +34,13 @@ var (
 func (p *part) String() string        { return strings.Join(p.desc, " | ") }
 func (p *part) Type() string          { return "output" }
 func (p *part) Freeze()               {}
-func (p *part) Truth() sl.Bool        { return sl.True }
 func (p *part) Hash() (uint32, error) { return 0, errors.New("unhashable: output") }
+
+// Truth is asked by and, or, not and if, which do not work on an output.
+func (p *part) Truth() sl.Bool {
+	p.env.UsedAsBool("output", p.String())
+	return sl.True
+}
 
 // Binary joins two parts with |.
 func (p *part) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, error) {
@@ -57,6 +63,7 @@ func (p *part) Binary(op syntax.Token, y sl.Value, side sl.Side) (sl.Value, erro
 
 func join(a, b *part) (*part, error) {
 	out := &part{
+		env:    a.env,
 		stages: slices.Concat(a.stages, b.stages),
 		exit:   a.exit || b.exit,
 		desc:   slices.Concat(a.desc, b.desc),
@@ -124,48 +131,57 @@ func (c *compiler) builtins() sl.StringDict {
 	out := c.env.Builtins()
 	maps.Copy(out, sl.StringDict{
 		// Views.
-		"stream":   builtin("stream", viewFn(plan.ViewStream)),
-		"tree":     builtin("tree", viewFn(plan.ViewTree)),
-		"graph":    builtin("graph", viewFn(plan.ViewGraph)),
-		"snapshot": builtin("snapshot", snapshotFn),
-		"table":    builtin("table", c.tableFn),
+		"stream":   c.builtin("stream", viewFn(plan.ViewStream)),
+		"tree":     c.builtin("tree", viewFn(plan.ViewTree)),
+		"graph":    c.builtin("graph", viewFn(plan.ViewGraph)),
+		"snapshot": c.builtin("snapshot", snapshotFn),
+		"table":    c.builtin("table", c.tableFn),
 
 		// Stages.
-		"attrs":    builtin("attrs", attrsFn),
-		"no_attrs": builtin("no_attrs", noAttrsFn),
-		"where":    builtin("where", c.whereFn),
+		"attrs":    c.builtin("attrs", attrsFn),
+		"no_attrs": c.builtin("no_attrs", noAttrsFn),
+		"where":    c.builtin("where", c.whereFn),
 
 		// Triggers.
-		"each":    &part{emit: plan.Each, desc: []string{"each"}},
-		"tick":    &part{emit: plan.Tick, desc: []string{"tick"}},
-		"settled": &part{emit: plan.Settled, desc: []string{"settled"}},
-		"final":   &part{emit: plan.Final, desc: []string{"final"}},
+		"each":    &part{env: c.env, emit: plan.Each, desc: []string{"each"}},
+		"tick":    &part{env: c.env, emit: plan.Tick, desc: []string{"tick"}},
+		"settled": &part{env: c.env, emit: plan.Settled, desc: []string{"settled"}},
+		"final":   &part{env: c.env, emit: plan.Final, desc: []string{"final"}},
 
 		// Sinks.
-		"stdout": &part{sink: &plan.Sink{Kind: plan.SinkStdout}, desc: []string{"stdout"}},
-		"stderr": &part{sink: &plan.Sink{Kind: plan.SinkStderr}, desc: []string{"stderr"}},
-		"file":   builtin("file", fileFn),
-		"pane":   builtin("pane", paneFn),
-		"exit":   &part{exit: true, desc: []string{"exit"}},
+		"stdout": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStdout}, desc: []string{"stdout"}},
+		"stderr": &part{env: c.env, sink: &plan.Sink{Kind: plan.SinkStderr}, desc: []string{"stderr"}},
+		"file":   c.builtin("file", fileFn),
+		"pane":   c.builtin("pane", paneFn),
+		"exit":   &part{env: c.env, exit: true, desc: []string{"exit"}},
 
 		// Statements.
-		"output": builtin("output", outputFn),
+		"output": c.builtin("output", outputFn),
 
 		// Checks.
-		"never":    builtin("never", c.neverSomeFn(plan.CheckNever)),
-		"some":     builtin("some", c.neverSomeFn(plan.CheckSome)),
-		"every":    builtin("every", c.everyFn),
-		"at_least": builtin("at_least", c.countFn("at_least")),
-		"at_most":  builtin("at_most", c.countFn("at_most")),
-		"exactly":  builtin("exactly", c.countFn("exactly")),
-		"always":   builtin("always", c.alwaysFn),
+		"never":    c.builtin("never", c.neverSomeFn(plan.CheckNever)),
+		"some":     c.builtin("some", c.neverSomeFn(plan.CheckSome)),
+		"every":    c.builtin("every", c.everyFn),
+		"at_least": c.builtin("at_least", c.countFn("at_least")),
+		"at_most":  c.builtin("at_most", c.countFn("at_most")),
+		"exactly":  c.builtin("exactly", c.countFn("exactly")),
+		"always":   c.builtin("always", c.alwaysFn),
 	})
 	return out
 }
 
 type builtinFn func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error)
 
-func builtin(name string, fn builtinFn) *sl.Builtin { return sl.NewBuiltin(name, fn) }
+// builtin is fn, whose parts of outputs belong to this run.
+func (c *compiler) builtin(name string, fn builtinFn) *sl.Builtin {
+	return sl.NewBuiltin(name, func(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
+		v, err := fn(th, b, args, kwargs)
+		if p, ok := v.(*part); ok {
+			p.env = c.env
+		}
+		return v, err
+	})
+}
 
 func viewFn(kind string) builtinFn {
 	return func(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {

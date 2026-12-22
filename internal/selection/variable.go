@@ -26,11 +26,16 @@ var (
 	_ sl.HasUnary  = variable{}
 )
 
-func (v variable) String() string        { return "variable" }
+func (v variable) String() string        { return formatArith(v.e, precLowest) }
 func (v variable) Type() string          { return "variable" }
 func (v variable) Freeze()               {}
-func (v variable) Truth() sl.Bool        { return sl.True }
 func (v variable) Hash() (uint32, error) { return 0, errors.New("unhashable: variable") }
+
+// Truth is asked by and, or, not and if, which do not work on a variable.
+func (v variable) Truth() sl.Bool {
+	v.env.UsedAsBool("variable", v.String())
+	return sl.True
+}
 
 var arithOps = map[syntax.Token]byte{syntax.PLUS: '+', syntax.MINUS: '-', syntax.STAR: '*', syntax.SLASH: '/'}
 

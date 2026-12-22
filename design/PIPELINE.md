@@ -235,7 +235,10 @@ Use these operators to make a new selection:
 | `count(a, at_least = n)` | The items of `a`, if the trace has that number of them. `at_most` and `exactly` are also bounds. |
 
 Starlark does not let a script change the meaning of `==` or `<`. Thus the
-conditions are keyword arguments and dictionaries, not comparisons.
+conditions are keyword arguments and dictionaries, not comparisons. It also does
+not let a script change `and`, `or` and `not`. Praytel gives an error if a
+script uses one of them, or `if`, on a selection, a matcher, a check or an
+output. The error names `&`, `|` and `~`.
 
 The `|` operator also connects the parts of an output. Refer to
 "The `--execute` flag". Praytel selects the meaning from the types:
