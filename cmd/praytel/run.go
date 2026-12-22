@@ -71,7 +71,7 @@ func run(
 	}
 	var screen renderer
 	if interactive {
-		screen = tui.New(lt, drv.TUIEvents(), stdin, stdout, nil, drv.Panes())
+		screen = tui.New(lt, drv.TUIEvents(), stdin, stdout, nil, drv.Panes()).WithSettleAfter(cfg.SettleAfter)
 	}
 
 	outR, outW, err := os.Pipe()

@@ -34,7 +34,7 @@ func TestPanesCycleInPlanOrder(t *testing.T) {
 		{Name: "graph", Kind: PaneGraph},
 		{Name: "logs", Kind: PaneStream},
 	})
-	want := []viewMode{viewTree, viewGraph, viewStream, viewTree}
+	want := []viewMode{viewTree, viewGraph, viewLines, viewTree}
 	for i, v := range want {
 		if m.view != v || m.pane != i%3 {
 			t.Fatalf("step %d: view %d pane %d, want view %d pane %d", i, m.view, m.pane, v, i%3)
@@ -45,7 +45,7 @@ func TestPanesCycleInPlanOrder(t *testing.T) {
 
 func TestStreamPaneShowsLines(t *testing.T) {
 	m := paneModel([]Pane{{Name: "logs", Kind: PaneStream}})
-	if m.view != viewStream {
+	if m.view != viewLines {
 		t.Fatalf("view %d", m.view)
 	}
 	out := m.View()

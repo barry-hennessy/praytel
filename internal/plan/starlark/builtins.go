@@ -263,6 +263,9 @@ func outputFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (s
 		return nil, fmt.Errorf("%s: takes no keyword arguments", b.Name())
 	}
 	c, ok := th.Local(collectorKey).(*compiler)
+	if ok && c.pane {
+		return nil, errors.New("output(...) is for files: a pane shows one output, the value of the last line without output(...)")
+	}
 	if !ok {
 		return nil, fmt.Errorf("%s: a module cannot declare outputs while it loads", b.Name())
 	}

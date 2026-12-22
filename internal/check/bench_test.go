@@ -8,6 +8,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
+	"github.com/barry-hennessy/praytel/internal/view"
 )
 
 // benchForest is a finished run of traces of 40 spans: a span named root with
@@ -86,6 +87,43 @@ func BenchmarkCheck(b *testing.B) {
 					if v.Outcome() != c.want {
 						b.Fatal(v.Outcome())
 					}
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkInterim is the report of a check while the run goes on, as a
+// pane of checks makes it each time a trace settles. Each root must have a
+// span in error below it. With failed=one, one trace of the run has none,
+// and the report should cost little more than that trace; with failed=all
+// no trace has one.
+func BenchmarkInterim(b *testing.B) {
+	sizes := []int{50, 200, 800}
+	if testing.Short() {
+		sizes = sizes[:2] // still a step of 4x, to show the cost growing faster
+	}
+	spec := plan.Check{Kind: plan.CheckEvery, Name: "c", Anchor: `span(name = "root")`, Select: opInError}
+	for _, c := range []struct {
+		name   string
+		failed func(int) bool
+	}{
+		{"one", func(trace int) bool { return trace == 0 }},
+		{"all", all},
+	} {
+		for _, traces := range sizes {
+			b.Run(fmt.Sprintf("failed=%s/traces=%d", c.name, traces), func(b *testing.B) {
+				f := benchForest(traces, c.failed)
+				v, err := check.New(spec, check.Text)
+				if err != nil {
+					b.Fatal(err)
+				}
+				v.Render(f, view.Viewport{})
+				for b.Loop() {
+					v.Interim(f)
+				}
+				if v.Outcome() != check.Fail {
+					b.Fatal(v.Outcome())
 				}
 			})
 		}

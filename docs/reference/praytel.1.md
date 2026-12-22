@@ -77,11 +77,15 @@ what it selects, in place, and the footer shows a query that does not parse.
 
 | Key | Action |
 |---|---|
-| any character | Insert into the search at the cursor. |
+| `:` | With an empty search, edit the [program of the pane](#pane-programs). |
+| any other character | Insert into the search at the cursor. |
 | Backspace | Delete the character before the cursor. |
 | Esc | Clear the search. |
 | Tab | Switch between searching traces and searching log bodies. |
 | Ctrl-G | Show the next pane: with `--tui`, switch between the tree view and the call graph view. |
+| Ctrl-W, then `n` | Open a new pane after this one, with a copy of its program, and edit it. |
+| Ctrl-W, then `c` | Close this pane. The last pane cannot be closed. |
+| Ctrl-W, then `w` / `p` | Go to the next / previous pane. |
 | ↑ / ↓ (or Ctrl-K / Ctrl-J) | Scroll one line. |
 | PgUp / PgDn | Scroll one page. |
 | ← / → (or Ctrl-B / Ctrl-F) | Move the cursor in the search; with no search, scroll horizontally. |
@@ -90,6 +94,41 @@ what it selects, in place, and the footer shows a query that does not parse.
 | Ctrl-C, Ctrl-Q | Quit. |
 
 The TUI stays open after the child exits, until you quit.
+
+### Pane programs
+
+Each pane shows the result of a Starlark program: stages and a view, or
+checks. `:` opens that program. When it runs, the pane shows its result over
+everything the run has sent so far, and goes on from there.
+
+```python
+bad = span(status = "error")
+where(path(bad)) | tree()
+```
+
+The value of the last line is what the pane shows. The builtins are those of
+[plans](#plans), with these differences:
+
+- The pane gives the trigger and the sink, so leave out `output(...)`, `tick`
+  and `pane(...)`.
+- A program makes one view (`tree()`, `graph()`, `stream()`, `snapshot(...)`
+  or `table(...)`) or one or more checks, not both.
+- Each pane has its own names. A search with `/` can use the names of the pane
+  on show.
+
+A pane of checks judges a trace when it settles (see `--settle-after`) and
+again if the trace changes. Until the run ends a check can fail, but it cannot
+pass: it is `INCOMPLETE`. A search does not filter a pane of checks or a
+stream.
+
+| Key in the editor | Action |
+|---|---|
+| Enter | Run the program. If a bracket is open or a block starts, add a line. |
+| Alt-Enter, Ctrl-J | Add a line. |
+| Esc | Close the editor. The pane keeps the last program that ran. |
+
+An error shows in the footer with its line and column, and the pane keeps the
+last program that ran.
 
 ## Snapshots
 
@@ -210,7 +249,7 @@ The mode flags as `-e`:
 | `--snapshot="tree graph" --snapshot-attrs="G" --snapshot-logs` | `attrs("G") \| snapshot("tree", "graph", logs=True) \| final \| stdout \| exit` |
 
 Outputs with `pane("NAME")` are the TUI's panes, in order: `tree()`,
-`graph()` or `stream()` with `tick`, and any stages. Ctrl-G moves to the next
+`graph()`, `stream()`, `snapshot()` or `table()` with `tick`, and any stages. Ctrl-G moves to the next
 pane. Other outputs can run beside the TUI, but only to files, since the TUI
 owns the terminal:
 
