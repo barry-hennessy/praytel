@@ -699,6 +699,26 @@ Repaired:
   "check never exercised" although the anchor matched. This fault was there
   before this milestone (`TestAnAnchorSeesTheVariables`).
 
+### #77: The text of an output
+
+Checks:
+- Property: the text from `FormatOutput` of a random valid output compiles to
+  the same stages and the same view.
+- One golden text for each stage and each view, and for each check with and
+  without a name.
+- Each output in the plan goldens, also those of the flags, has a text that
+  makes it again.
+- `FuzzFormatOutput`: 20 seconds, no failure. The text is one line and has no
+  `and`, `or` or `not`.
+
+Decisions:
+- The description in error messages is the same text. It now has the parts in
+  a fixed order: stages, view, trigger, sink, `exit`.
+- The name of a check that has no `name` argument comes from the same function.
+  Thus the name and the program cannot be different.
+- `tui.Pane` holds the program. `internal/pipeline` sets it for the panes of a
+  plan.
+
 ## Review decisions
 
 These decisions came from the review of

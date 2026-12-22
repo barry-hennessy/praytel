@@ -30,7 +30,8 @@ func TestTUIPanes(t *testing.T) {
 		}
 		ps := d.Panes()
 		if len(ps) != 2 || ps[0].Name != "calls" || ps[0].Kind != tui.PaneTree || len(ps[0].Stages) != 1 ||
-			ps[1].Name != "stream" || ps[1].Kind != tui.PaneStream {
+			ps[1].Name != "stream" || ps[1].Kind != tui.PaneStream ||
+			ps[0].Program != "no_attrs() | tree()" || ps[1].Program != "stream()" {
 			t.Fatalf("panes %+v", ps)
 		}
 	})

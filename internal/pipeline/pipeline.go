@@ -16,6 +16,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/check"
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
+	"github.com/barry-hennessy/praytel/internal/plan/starlark"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/render/stream"
 	"github.com/barry-hennessy/praytel/internal/render/tui"
@@ -224,7 +225,7 @@ func compilePane(o plan.Output) (tui.Pane, error) {
 	if name == "" {
 		name = o.View.Kind
 	}
-	return tui.Pane{Name: name, Kind: kind, Stages: stages}, nil
+	return tui.Pane{Name: name, Kind: kind, Stages: stages, Program: starlark.FormatOutput(o)}, nil
 }
 
 // Panes are the plan's TUI panes, in order; none if the plan has no TUI.

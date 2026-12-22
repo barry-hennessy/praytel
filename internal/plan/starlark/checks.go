@@ -35,11 +35,12 @@ func (c *compiler) declare(th *sl.Thread, name string, spec plan.Check) (sl.Valu
 	return &check{env: c.env, spec: spec, decl: l}, nil
 }
 
-func statement(kind, args string, given string) string {
-	if given != "" {
-		return given
+// named gives c its name: the one it was given, or else its statement.
+func named(c plan.Check, given string) plan.Check {
+	if c.Name = given; given == "" {
+		c.Name = statement(c)
 	}
-	return kind + "(" + args + ")"
+	return c
 }
 
 // never(s, name = "") and some(s, name = "").
@@ -54,8 +55,7 @@ func (c *compiler) neverSomeFn(kind string) builtinFn {
 		if err != nil {
 			return nil, err
 		}
-		q := selection.Format(e)
-		return c.declare(th, b.Name(), plan.Check{Kind: kind, Select: q, Name: statement(kind, q, name)})
+		return c.declare(th, b.Name(), named(plan.Check{Kind: kind, Select: selection.Format(e)}, name))
 	}
 }
 
@@ -70,7 +70,7 @@ type check struct {
 	decl *located // nil in a module
 }
 
-func (c *check) String() string        { return c.spec.Name }
+func (c *check) String() string        { return formatCheck(c.spec) }
 func (c *check) Type() string          { return "check" }
 func (c *check) Freeze()               {}
 func (c *check) Hash() (uint32, error) { return 0, errors.New("unhashable: check") }
@@ -96,13 +96,11 @@ func (c *compiler) countFn(op string) builtinFn {
 		if err != nil {
 			return nil, err
 		}
-		q := selection.Format(e)
-		spec := plan.Check{
+		spec := named(plan.Check{
 			Kind:   plan.CheckCount,
-			Select: q,
+			Select: selection.Format(e),
 			Count:  &plan.Count{Op: op, N: n},
-			Name:   statement(op, fmt.Sprintf("%d, %s", n, q), name),
-		}
+		}, name)
 		if th.Local(collectorKey) == nil {
 			// A module can make one for a function to give to every().
 			return &check{env: c.env, spec: spec}, nil
@@ -125,23 +123,19 @@ func (comp *compiler) everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwarg
 		return nil, err
 	}
 	c := plan.Check{Kind: plan.CheckEvery, Anchor: selection.Format(anchor)}
-	var has string
 	if n, ok := hv.(*check); ok && n.spec.Count != nil && n.spec.Kind == plan.CheckCount {
 		if n.decl != nil {
 			n.decl.taken = true
 		}
 		c.Select, c.Count = n.spec.Select, n.spec.Count
-		has = fmt.Sprintf("%s(%d, %s)", c.Count.Op, c.Count.N, c.Select)
 	} else {
 		sel, err := comp.env.Of(b.Name()+": has", hv)
 		if err != nil {
 			return nil, err
 		}
 		c.Select = selection.Format(sel)
-		has = c.Select
 	}
-	c.Name = statement("every", c.Anchor+", has = "+has, name)
-	return comp.declare(th, b.Name(), c)
+	return comp.declare(th, b.Name(), named(c, name))
 }
 
 // always(a, s, name = ""): each item of a is also in s. It is
@@ -161,6 +155,5 @@ func (comp *compiler) alwaysFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwar
 		return nil, err
 	}
 	c := plan.Check{Kind: plan.CheckAlways, Anchor: selection.Format(anchor), Select: selection.Format(sel)}
-	c.Name = statement("always", c.Anchor+", "+c.Select, name)
-	return comp.declare(th, b.Name(), c)
+	return comp.declare(th, b.Name(), named(c, name))
 }
