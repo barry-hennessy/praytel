@@ -18,5 +18,5 @@ func (c *compiler) whereFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []
 		return nil, err
 	}
 	q := selection.Format(e)
-	return &part{stages: []plan.Stage{{Kind: plan.StageWhere, Query: q}}, desc: []string{"where(" + q + ")"}}, nil
+	return &part{stages: []plan.Stage{{Kind: plan.StageWhere, Query: q}}}, nil
 }

@@ -59,11 +59,16 @@ type Pane struct {
 	Name   string
 	Kind   string
 	Stages []stage.Stage
+	// Program is the Starlark text that makes the pane's stages and view.
+	Program string
 }
 
 // DefaultPanes are the panes of --tui: the tree, then the graph.
 func DefaultPanes() []Pane {
-	return []Pane{{Name: PaneTree, Kind: PaneTree}, {Name: PaneGraph, Kind: PaneGraph}}
+	return []Pane{
+		{Name: PaneTree, Kind: PaneTree, Program: "tree()"},
+		{Name: PaneGraph, Kind: PaneGraph, Program: "graph()"},
+	}
 }
 
 // paneState is a pane and, for a stream pane, the lines it has made.
