@@ -429,6 +429,34 @@ To know:
 - Arithmetic on two integers stays an integer, except `/`; anything else
   is float64.
 
+## Starlark-only queries (milestone 2)
+
+These sections record the tickets under #62. The design is in
+[STARLARK-QUERIES.md](STARLARK-QUERIES.md). Each ticket has one commit on top of
+Phase 9.
+
+### #63: A reference evaluator
+
+Checks:
+- `proptest.Reference` is a second evaluator. It decides one record at a time
+  from the text of the design, with no index and no sets. The properties
+  compare it with `query.Eval` on generated runs and queries, awkward runs
+  included. 20 000 cases pass.
+- New set laws (De Morgan, distribution, idempotence), independence from the
+  order of arrival, and a slow model of the path view: 20 000 cases pass.
+- Seventeen deliberate mistakes in `eval.go` and `path.go`, one at a time:
+  the properties found each one.
+
+Departures:
+- The ticket asks for `math/rand` generators with a seed. The stack already has
+  `internal/proptest`, which uses `pgregory.net/rapid`: it gives a seed and also
+  makes a failing case small. The new code uses it. There is no new dependency.
+- The reference is in `internal/proptest`, not in a package below
+  `internal/query`, because the generators are there.
+
+To know:
+- The comparison found no mistake in the evaluator of Phase 9.
+
 ## Commits
 
 Phases 1, 2 and 3 are commits on their branches, pushed. From Phase 4 on,
