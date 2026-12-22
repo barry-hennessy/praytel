@@ -64,12 +64,12 @@ func ids(r projection.Reader) (spans, logs string) {
 func TestWhereLensIsThePathView(t *testing.T) {
 	cases := map[string][2]string{
 		// The match, its ancestors and descendants, and their logs.
-		`span{ span:name = "pay" }`: {"db front pay", "l1"},
+		`span(name = "pay")`: {"db front pay", "l1"},
 		// Structure: errors below the API.
-		`span{ span:component = "api" } >> span{ span:status = error }`: {"db front pay", "l1"},
+		`span(component = "api") >> span(status = "error")`: {"db front pay", "l1"},
 		// A log query keeps only the logs it selects.
-		`log{ log:source = stdout }`: {"audit front h", "l2 l3"},
-		`span{ span:name = "nope" }`: {"", ""},
+		`log(source = "stdout")`: {"audit front h", "l2 l3"},
+		`span(name = "nope")`:    {"", ""},
 	}
 	for q, want := range cases {
 		r := lensed(t, q)
@@ -116,18 +116,18 @@ func TestWhereLensKeepsLogsOffSpans(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got, want := shown(`log{ log:source = stderr }`), []string{"l1", "loose", "named"}; !slices.Equal(got, want) {
+	if got, want := shown(`log(source = "stderr")`), []string{"l1", "loose", "named"}; !slices.Equal(got, want) {
 		t.Fatalf("log query: shown %v, want %v", got, want)
 	}
 	// A span query shows nothing that is not on its path.
-	if got, want := shown(`span{ span:name = "pay" }`), []string{"l1"}; !slices.Equal(got, want) {
+	if got, want := shown(`span(name = "pay")`), []string{"l1"}; !slices.Equal(got, want) {
 		t.Fatalf("span query: shown %v, want %v", got, want)
 	}
 }
 
 func TestWhereLensFollowsTheForest(t *testing.T) {
 	f := projection.New()
-	r := where(t, `span{ span:status = error }`).Lens(f)
+	r := where(t, `span(status = "error")`).Lens(f)
 	if r.Len() != 0 {
 		t.Fatal("empty forest")
 	}
@@ -138,7 +138,7 @@ func TestWhereLensFollowsTheForest(t *testing.T) {
 }
 
 func TestWhereOnEventsKeepsSelectedLogs(t *testing.T) {
-	st := where(t, `log{ log:source = stdout }`)
+	st := where(t, `log(source = "stdout")`)
 	var kept []string
 	types := map[string]bool{}
 	emit := func(ev domain.Event) {

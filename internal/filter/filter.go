@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
@@ -106,18 +104,27 @@ func New(q Query) (*Filter, error) {
 
 // componentQuery is spans whose component matches one of the globs.
 func componentQuery(globs []string) (query.Expr, error) {
-	var parts []string
+	var pred query.Pred
 	for _, g := range globs {
 		re, err := query.GlobRegexp(g)
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, "span:component =~ "+strconv.Quote(re))
+		one := &query.Cmp{
+			Field: query.Field{Scope: "span", Intrinsic: true, Name: "component"},
+			Op:    query.Re, Value: query.Value{Kind: query.String, S: re},
+		}
+		if pred == nil {
+			pred = one
+		} else {
+			pred = query.POr{L: pred, R: one}
+		}
 	}
-	if len(parts) == 0 {
+	if pred == nil {
 		return nil, nil
 	}
-	return query.Parse("span{ " + strings.Join(parts, " || ") + " }")
+	e := query.Select{Kind: query.KindSpan, Pred: pred}
+	return e, query.Check(e)
 }
 
 // matches reports whether q (nil for no globs) selects a span with this

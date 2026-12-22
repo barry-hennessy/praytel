@@ -19,6 +19,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // The vocabulary. Queries compare with these values, and with a few that
@@ -285,11 +286,11 @@ func Query(t *rapid.T, q Queries) query.Expr {
 	e := expr(t, q, 3)
 	if !q.Vars {
 		if err := query.CheckVars(e); err != nil {
-			t.Fatalf("the generator made a variable it was not asked for: %s: %v", query.Format(e), err)
+			t.Fatalf("the generator made a variable it was not asked for: %s: %v", selection.Format(e), err)
 		}
 	}
 	if err := query.Check(e); err != nil {
-		t.Fatalf("the generator made a query that does not check: %s: %v", query.Format(e), err)
+		t.Fatalf("the generator made a query that does not check: %s: %v", selection.Format(e), err)
 	}
 	return e
 }

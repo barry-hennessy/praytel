@@ -11,6 +11,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // This file is the vocabulary the property tests are written in. A test
@@ -177,7 +178,7 @@ func AnyAttrsStage(t *rapid.T) plan.Stage {
 // AnyStage draws a stage: attrs, no_attrs or where with any query.
 func AnyStage(t *rapid.T) plan.Stage {
 	if chance(t, "where", 50) {
-		return plan.Stage{Kind: plan.StageWhere, Query: query.Format(AnyQuery(t))}
+		return plan.Stage{Kind: plan.StageWhere, Query: selection.Format(AnyQuery(t))}
 	}
 	return AnyAttrsStage(t)
 }
@@ -244,7 +245,7 @@ func AnyOutput(t *rapid.T) plan.Output {
 		o = plan.Output{
 			Stages: anyStages(t, func(t *rapid.T) plan.Stage {
 				if q := QueryOneLogDecides(t); chance(t, "where", 40) {
-					return plan.Stage{Kind: plan.StageWhere, Query: query.Format(q)}
+					return plan.Stage{Kind: plan.StageWhere, Query: selection.Format(q)}
 				}
 				return AnyAttrsStage(t)
 			}),

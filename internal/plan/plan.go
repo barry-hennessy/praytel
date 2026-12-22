@@ -14,6 +14,7 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/attrspec"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // Plan is a list of outputs.
@@ -37,7 +38,8 @@ const (
 	StageAttrs = "attrs"
 	// StageNoAttrs hides every attribute.
 	StageNoAttrs = "no_attrs"
-	// StageWhere keeps what Query selects (see internal/query).
+	// StageWhere keeps what Query, a selection as canonical text, selects
+	// (see internal/selection).
 	StageWhere = "where"
 )
 
@@ -101,7 +103,8 @@ func (c Count) Accepts(n int) bool {
 	return n == c.N
 }
 
-// Check is a statement about selections. Its queries are query text.
+// Check is a statement about selections, each written as canonical text (see
+// internal/selection).
 type Check struct {
 	Kind   string `json:"kind"`
 	Select string `json:"select"`
@@ -220,7 +223,7 @@ func (o Output) validate() error {
 			errs = append(errs, errors.New("view table needs columns"))
 		}
 		for _, c := range o.View.Columns {
-			if err := query.CheckColumn(c); err != nil {
+			if _, err := selection.Column(c); err != nil {
 				errs = append(errs, fmt.Errorf("view table: %w", err))
 			}
 		}
@@ -281,7 +284,7 @@ func (o Output) validate() error {
 
 // parseQuery checks a query that stands alone.
 func parseQuery(src string) error {
-	e, err := query.Parse(src)
+	e, err := selection.Parse(src)
 	if err != nil {
 		return err
 	}
@@ -293,7 +296,7 @@ func parseQuery(src string) error {
 // that a single log decides (design/PIPELINE.md, rule 4). Every other view
 // reads the projection, where any query works.
 func (o Output) validateWhere(src string) error {
-	e, err := query.Parse(src)
+	e, err := selection.Parse(src)
 	if err != nil {
 		return err
 	}
@@ -302,7 +305,7 @@ func (o Output) validateWhere(src string) error {
 	}
 	if o.View.Kind == ViewStream {
 		if k, local := query.RecordLocal(e); !local || k != query.KindLog {
-			return fmt.Errorf("the stream can only keep logs one at a time: %s needs a log{…} query of single logs, or a view that reads the trace", query.Format(e))
+			return fmt.Errorf("the stream can only keep logs one at a time: %s needs a log(...) selection of single logs, or a view that reads the trace", selection.Format(e))
 		}
 	}
 	return nil
@@ -314,7 +317,7 @@ func (c *Check) validate() error {
 	}
 	var errs []error
 	parse := func(what, src string) query.Expr {
-		e, err := query.Parse(src)
+		e, err := selection.Parse(src)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("check %s: %s: %w", c.Name, what, err))
 		}
@@ -395,7 +398,7 @@ func (p Plan) Explain() []byte {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetIndent("", "  ")
-	// Queries hold > and &: keep them readable.
+	// Selections hold > and &: keep them readable.
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(p); err != nil {
 		// Plan holds only strings, numbers, bools and slices of them.

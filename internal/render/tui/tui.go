@@ -19,6 +19,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
 	"github.com/barry-hennessy/praytel/internal/render/stream"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/stage"
 	"github.com/barry-hennessy/praytel/internal/view"
 	tea "github.com/charmbracelet/bubbletea"
@@ -240,7 +241,7 @@ func (m Model) reader() projection.Reader {
 	return m.cache.whereLens
 }
 
-// structuredQuery is the search as a query, when it starts with "/": the
+// structuredQuery is the search as a selection, when it starts with "/": the
 // tree and graph then show what it selects in place (the path view), and
 // fuzzy search is off. ok is false for a fuzzy search.
 func (m Model) structuredQuery() (e query.Expr, err error, ok bool) {
@@ -251,11 +252,24 @@ func (m Model) structuredQuery() (e query.Expr, err error, ok bool) {
 	if strings.TrimSpace(text) == "" {
 		return nil, nil, false
 	}
-	e, err = query.Parse(text)
-	if err == nil {
-		err = query.CheckVars(e)
+	if m.cache == nil {
+		e, err = parseFilter(text)
+		return e, err, true
 	}
-	return e, err, true
+	// A frame asks for the query several times: evaluate the text once.
+	if c := &m.cache.filter; !c.ok || c.text != text {
+		c.e, c.err = parseFilter(text)
+		c.text, c.ok = text, true
+	}
+	return m.cache.filter.e, m.cache.filter.err, true
+}
+
+func parseFilter(text string) (query.Expr, error) {
+	e, err := selection.Parse(text)
+	if err != nil {
+		return nil, err
+	}
+	return e, query.CheckVars(e)
 }
 
 // fuzzyQuery is the search for fuzzy matching: empty in query mode.
@@ -599,6 +613,13 @@ type viewCache struct {
 	// it was made for; it follows the forest by itself.
 	whereKey  whereKey
 	whereLens projection.Reader
+	// filter is the text after the / of the search box as last evaluated.
+	filter struct {
+		ok   bool
+		text string
+		e    query.Expr
+		err  error
+	}
 
 	// panel is the footer as last rendered, which changes far less often
 	// than the frames it is drawn on.

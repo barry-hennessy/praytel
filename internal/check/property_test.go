@@ -30,8 +30,8 @@ func TestPropertyWithAVariable(t *testing.T) {
 	run("a", 2, 4)
 	run("b", 7, 14)
 	property := plan.Check{Kind: plan.CheckEvery, Name: "doubles",
-		Anchor: `span{ span.test.name = "TestDouble" && span.input = $x }`,
-		Select: `span{ span.output = $x * 2 }`}
+		Anchor: `span(attrs = {"input": var("x"), "test.name": "TestDouble"})`,
+		Select: `span(attrs = {"output": var("x") * 2})`}
 
 	v, lines := judge(t, property, f)
 	if v.Outcome() != check.Pass {
@@ -57,7 +57,7 @@ func TestNPlusOne(t *testing.T) {
 		f.Apply(domain.SpanParentLinked{TraceID: "t", SpanID: id, ParentSpanID: "r"})
 	}
 	c := plan.Check{Kind: plan.CheckEvery, Name: "n+1",
-		Anchor: `span{ span:kind = server }`, Select: `span{ span.db.system = "postgresql" }`,
+		Anchor: `span(kind = "server")`, Select: `span(attrs = {"db.system": "postgresql"})`,
 		Count: &plan.Count{Op: "at_most", N: 3}}
 	v, lines := judge(t, c, f)
 	if v.Outcome() != check.Fail || !strings.Contains(strings.Join(lines, "\n"), "GET /orders (r) has 4") {
