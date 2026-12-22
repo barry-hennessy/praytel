@@ -18,23 +18,33 @@ const parseSteps = 100_000
 // Parse evaluates one Starlark expression that makes a selection. It sees
 // the builders and matchers only: no load, no outputs, no checks and no
 // statements. An error starts with the line and column in the text.
-func Parse(text string) (query.Expr, error) { return ParseWith(text, nil) }
+func Parse(text string) (query.Expr, error) { return NewEnv().Parse(text, nil) }
 
-// ParseWith is Parse with more names, such as those of a pane's program.
-// As in the program, a name of theirs hides a builder.
-func ParseWith(text string, names sl.StringDict) (query.Expr, error) {
-	env := NewEnv()
-	globals := env.Builtins()
+// Parse is the function Parse with more names, such as those of the program
+// that this environment ran. As in the program, a name of theirs hides a
+// builder.
+func (v *Env) Parse(text string, names sl.StringDict) (query.Expr, error) {
+	globals := v.Builtins()
 	maps.Copy(globals, names)
 	th := &sl.Thread{Name: "selection", Print: func(*sl.Thread, string) {}}
 	th.SetMaxExecutionSteps(parseSteps)
-	v, err := sl.EvalOptions(&syntax.FileOptions{}, th, "", text, globals)
+	v.uses = nil
+	var got sl.Value
+	err := v.Run(th, func() (err error) {
+		got, err = sl.EvalOptions(&syntax.FileOptions{}, th, "", text, globals)
+		return err
+	})
+	if len(v.uses) > 0 {
+		// Whatever else went wrong came of this.
+		u := v.uses[0]
+		return nil, fmt.Errorf("%d:%d: %s", u.pos.Line, u.pos.Col, u.msg)
+	}
 	if err != nil {
 		return nil, atPosition(err)
 	}
-	s, ok := v.(Selection)
+	s, ok := got.(Selection)
 	if !ok {
-		return nil, fmt.Errorf("1:1: %s is not a selection such as span(name = \"GET\")", describe(v))
+		return nil, fmt.Errorf("1:1: %s is not a selection such as span(name = \"GET\")", describe(got))
 	}
 	return s.Expr, nil
 }

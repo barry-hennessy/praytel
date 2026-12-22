@@ -20,8 +20,12 @@ import (
 	"github.com/barry-hennessy/praytel/internal/query"
 )
 
-// Env makes the builtins of one run of Starlark.
-type Env struct{}
+// Env makes the builtins of one run of Starlark, and records what the run
+// does with their values that it must not (see UsedAsBool).
+type Env struct {
+	thread *sl.Thread // the running one
+	uses   []boolUse
+}
 
 // NewEnv is the environment for one run.
 func NewEnv() *Env { return &Env{} }
@@ -81,8 +85,13 @@ var (
 func (s Selection) String() string        { return Format(s.Expr) }
 func (s Selection) Type() string          { return "selection" }
 func (s Selection) Freeze()               {}
-func (s Selection) Truth() sl.Bool        { return sl.True }
 func (s Selection) Hash() (uint32, error) { return 0, errors.New("unhashable: selection") }
+
+// Truth is asked by and, or, not and if, which do not work on a selection.
+func (s Selection) Truth() sl.Bool {
+	s.env.UsedAsBool("selection", s.String())
+	return sl.True
+}
 
 // selection is e, made of the selections parts.
 func (v *Env) selection(e query.Expr, parts ...Selection) (sl.Value, error) {
