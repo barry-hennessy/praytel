@@ -13,7 +13,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // Stage is one compiled stage.
@@ -36,7 +36,7 @@ func Build(s plan.Stage) (Stage, error) {
 	case plan.StageNoAttrs:
 		return Attrs(attrspec.Spec{}), nil
 	case plan.StageWhere:
-		e, err := query.Parse(s.Query)
+		e, err := selection.Parse(s.Query)
 		if err != nil {
 			return nil, fmt.Errorf("stage where: %w", err)
 		}

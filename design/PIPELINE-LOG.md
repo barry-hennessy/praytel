@@ -531,6 +531,25 @@ To know:
 - For an error of syntax the column can be that of the end of the wrong word.
   Starlark reports it so.
 
+### #67: The plan stores canonical text
+
+Checks:
+- Each selection and each check name in a plan, copied into `-e`, makes the
+  same plan: for the plan goldens and for random checks (100 cases on each
+  run).
+- `testdata/checks.json` changed only in its selections and check names. No
+  rendering golden changed (`scripts/golden`, then `git diff`). `make
+  golden-check` needs `dagger`, which the machine did not have.
+- The checks of `demo/checks/shop.star` pass against the `shop` demo.
+- The reference test of the filter passes with no change. For the benchmarks,
+  refer to #68.
+- Each field that `ParseField` accepts has a column name. A name in the old
+  form, such as `span:name` or `input`, gives an error with the new form.
+
+To know:
+- The TUI evaluates the text after `/` one time for each change, not for each
+  frame.
+
 ## Review decisions
 
 These decisions came from the review of

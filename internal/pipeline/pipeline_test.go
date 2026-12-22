@@ -199,7 +199,7 @@ func TestExitSink(t *testing.T) {
 func TestCheckOnLostData(t *testing.T) {
 	p := plan.Plan{Outputs: []plan.Output{{
 		View: plan.View{Kind: plan.ViewCheck, Check: &plan.Check{
-			Kind: plan.CheckNever, Name: "no errors", Select: `span{ span:status = error }`}},
+			Kind: plan.CheckNever, Name: "no errors", Select: `span(status = "error")`}},
 		Emit: plan.Settled,
 		Sink: plan.Sink{Kind: plan.SinkStderr, Exit: true},
 	}}}

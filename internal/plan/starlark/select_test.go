@@ -7,7 +7,6 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/plan/starlark"
-	"github.com/barry-hennessy/praytel/internal/query"
 )
 
 // whereQuery compiles `where(sel) | snapshot("tree") | final | stdout` and
@@ -25,35 +24,25 @@ func whereQuery(t *testing.T, sel string) (string, error) {
 	return st.Query, nil
 }
 
-// Each builder makes the same tree as the query string it stands for.
-func TestBuildersEqualQueryStrings(t *testing.T) {
-	cases := map[string]string{
-		`span(name = "GET /")`:                                 `span{ span:name = "GET /" }`,
-		`span(service = "checkout", status = "error")`:         `span{ resource.service.name = "checkout" && span:status = error }`,
-		`span(kind = "server", component = match("api.*"))`:    `span{ span:component =~ "api.*" && span:kind = server }`,
-		`span(attrs = {"db.system": "postgresql", "rows": 3})`: `span{ span.db.system = "postgresql" && span.rows = 3 }`,
-		`span(attrs = {"ok": eq(True), "ratio": 0.5})`:         `span{ span.ok = true && span.ratio = 0.5 }`,
-		`span(name = glob("orders*"))`:                         `span{ span:name =~ "orders.*" }`,
-		`log(body = contains("refused"), source = "otlp")`:     `log{ log:body *= "refused" && log:source = otlp }`,
-		`log(severity = 17)`:                                   `log{ log:severity = 17 }`,
-		`span(service = "checkout") >> span(status = "error")`: `span{ resource.service.name = "checkout" } >> span{ span:status = error }`,
-		`span(name = "a") & ~span(name = "b")`:                 `span{ span:name = "a" } & !span{ span:name = "b" }`,
-		`span(name = "a") | span(name = "b")`:                  `span{ span:name = "a" } || span{ span:name = "b" }`,
-		`span(name = "q").child_of(span(name = "p"))`:          `span{ span:name = "p" } > span{ span:name = "q" }`,
-		`span()`:                             `span{}`,
-		`"span{ span:name = 'x' } >> log{}"`: `span{ span:name = "x" } >> log{}`,
+// The plan holds the canonical text of a selection, however it was written.
+func TestThePlanHoldsCanonicalText(t *testing.T) {
+	cases := map[string]string{ // as written → in the plan
+		`span(name = "GET /")`:                                            `span(name = "GET /")`,
+		`span(status = "error", service = "checkout")`:                    `span(service = "checkout", status = "error")`,
+		`span(attrs = {"rows": 3, "db.system": "pg"})`:                    `span(attrs = {"db.system": "pg", "rows": 3})`,
+		`span(name = glob("orders*"))`:                                    `span(name = match("orders.*"))`,
+		`span(name = "a") & (~span(name = "b"))`:                          `span(name = "a") & ~span(name = "b")`,
+		`span(name = "q").child_of(other = span())`:                       `span(name = "q").child_of(span())`,
+		`[span(name = n) for n in ["a", "b"]][1]`:                         `span(name = "b")`,
+		`span(attrs = {"i": var("x")}) >> span(attrs = {"o": -var("x")})`: `span(attrs = {"i": var("x")}) >> span(attrs = {"o": 0 - var("x")})`,
 	}
-	for builder, str := range cases {
-		got, err := whereQuery(t, builder)
+	for src, want := range cases {
+		got, err := whereQuery(t, src)
 		if err != nil {
-			t.Fatalf("%s: %v", builder, err)
+			t.Fatalf("%s: %v", src, err)
 		}
-		e, err := query.Parse(str)
-		if err != nil {
-			t.Fatalf("%s: %v", str, err)
-		}
-		if want := query.Format(e); got != want {
-			t.Fatalf("%s\n got %s\nwant %s", builder, got, want)
+		if got != want {
+			t.Fatalf("%s\n got %s\nwant %s", src, got, want)
 		}
 	}
 }
@@ -63,6 +52,8 @@ func TestWhereNeedsASelection(t *testing.T) {
 	cases := map[string]string{
 		`span(status = "broken")`: "is one of",
 		`42`:                      "where: want a selection such as span(",
+		`"span()"`:                "where: a query is not text: make a selection such as span(name = \"GET\"",
+		`span().child_of("x")`:    "child_of: a query is not text",
 		`match("x")`:              "where: want a selection such as span(",
 	}
 	for sel, want := range cases {

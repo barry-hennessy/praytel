@@ -23,7 +23,7 @@ func queryModel() Model {
 
 func TestQueryModeShowsThePath(t *testing.T) {
 	m := queryModel()
-	m.query = `/span{ span:status = error }`
+	m.query = `/span(status = "error")`
 	out := m.View()
 	if !strings.Contains(out, "insert") || !strings.Contains(out, "checkout") {
 		t.Fatalf("the match and its parent should show:\n%s", out)
@@ -32,7 +32,7 @@ func TestQueryModeShowsThePath(t *testing.T) {
 		t.Fatalf("the other trace should not show:\n%s", out)
 	}
 
-	m.query = `/span{ span:name = "healthcheck" }`
+	m.query = `/span(name = "healthcheck")`
 	out = m.View()
 	if !strings.Contains(out, "healthcheck") || strings.Contains(out, "insert") {
 		t.Fatalf("a new query should replace the old one:\n%s", out)
@@ -41,9 +41,9 @@ func TestQueryModeShowsThePath(t *testing.T) {
 
 func TestQueryModeErrorShowsInTheFooter(t *testing.T) {
 	m := queryModel()
-	m.query = `/span{ span:nope = 1 }`
+	m.query = `/span(nope = 1)`
 	out := m.View()
-	if !strings.Contains(out, "unknown field span:nope") {
+	if !strings.Contains(out, "unexpected keyword argument \"nope\"") {
 		t.Fatalf("no error in the footer:\n%s", out)
 	}
 	if !strings.Contains(out, "healthcheck") || !strings.Contains(out, "insert") {

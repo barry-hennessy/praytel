@@ -4,7 +4,7 @@ import (
 	sl "go.starlark.net/starlark"
 
 	"github.com/barry-hennessy/praytel/internal/plan"
-	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // where(s) keeps what the selection s selects.
@@ -17,6 +17,6 @@ func (c *compiler) whereFn(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []
 	if err != nil {
 		return nil, err
 	}
-	q := query.Format(e)
+	q := selection.Format(e)
 	return &part{stages: []plan.Stage{{Kind: plan.StageWhere, Query: q}}, desc: []string{"where(" + q + ")"}}, nil
 }

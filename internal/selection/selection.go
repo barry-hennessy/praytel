@@ -78,7 +78,7 @@ var (
 )
 
 // String is for error messages and print().
-func (s Selection) String() string        { return query.Format(s.Expr) }
+func (s Selection) String() string        { return Format(s.Expr) }
 func (s Selection) Type() string          { return "selection" }
 func (s Selection) Freeze()               {}
 func (s Selection) Truth() sl.Bool        { return sl.True }
@@ -165,11 +165,7 @@ func (v *Env) of(fn string, x sl.Value) (Selection, error) {
 	case Selection:
 		return x, nil
 	case sl.String:
-		e, err := query.Parse(string(x))
-		if err != nil {
-			return Selection{}, fmt.Errorf("%s: %w", fn, err)
-		}
-		return Selection{Expr: e, env: v, nodes: 1}, nil
+		return Selection{}, fmt.Errorf("%s: a query is not text: make a selection such as span(name = \"GET\", status = \"error\")", fn)
 	}
 	return Selection{}, fmt.Errorf("%s: want a selection such as span(name = \"GET\"), not a %s", fn, x.Type())
 }

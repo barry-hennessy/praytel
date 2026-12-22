@@ -22,6 +22,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/view"
 )
 
@@ -104,11 +105,11 @@ type judged struct {
 func New(spec plan.Check, format Format) (*View, error) {
 	v := &View{spec: spec, format: format, traces: map[string]*judged{}, touched: map[string]bool{}, evicted: map[string]bool{}}
 	var err error
-	if v.sel, err = query.Parse(spec.Select); err != nil {
+	if v.sel, err = selection.Parse(spec.Select); err != nil {
 		return nil, err
 	}
 	if spec.Kind == plan.CheckEvery || spec.Kind == plan.CheckAlways {
-		if v.anchor, err = query.Parse(spec.Anchor); err != nil {
+		if v.anchor, err = selection.Parse(spec.Anchor); err != nil {
 			return nil, err
 		}
 		v.anchors = append(v.anchors, v.anchor)
@@ -401,7 +402,7 @@ func (v *View) Finish(r projection.Reader) []string {
 		}
 		if n == 0 {
 			v.outcome = Fail
-			notes = append(notes, "check never exercised: "+query.Format(a)+" matched nothing")
+			notes = append(notes, "check never exercised: "+selection.Format(a)+" matched nothing")
 		}
 	}
 
@@ -413,7 +414,7 @@ func (v *View) Finish(r projection.Reader) []string {
 	case plan.CheckSome:
 		if total == 0 {
 			v.outcome = Fail
-			notes = append(notes, "nothing matched "+query.Format(v.sel))
+			notes = append(notes, "nothing matched "+selection.Format(v.sel))
 		}
 	case plan.CheckCount:
 		if !v.spec.Count.Accepts(total) {
