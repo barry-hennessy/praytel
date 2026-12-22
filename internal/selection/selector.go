@@ -68,7 +68,27 @@ func (v *Env) selectorFn(kind query.Kind) builtinFn {
 		for _, kw := range kwargs {
 			given[string(kw[0].(sl.String))] = kw[1]
 		}
-		_, hasService := given["service"]
+		attrs := map[string]map[string]sl.Value{} // dictionary argument → entries
+		for _, d := range dicts(kind) {
+			x, ok := given[d.name]
+			if !ok {
+				continue
+			}
+			delete(given, d.name)
+			items, err := byKey(x)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", b.Name(), d.name, err)
+			}
+			attrs[d.name] = items
+		}
+		// service is the resource's service.name: one field, one place.
+		if x, ok := attrs["resource"]["service.name"]; ok {
+			if _, twice := given["service"]; twice {
+				return nil, fmt.Errorf("%s: service is resource[\"service.name\"]: give one of them", b.Name())
+			}
+			given["service"] = x
+			delete(attrs["resource"], "service.name")
+		}
 		var preds []query.Pred
 		size := 1
 		add := func(what string, f query.Field, x sl.Value) error {
@@ -96,20 +116,9 @@ func (v *Env) selectorFn(kind query.Kind) builtinFn {
 			}
 		}
 		for _, d := range dicts(kind) {
-			x, ok := given[d.name]
-			if !ok {
-				continue
-			}
-			delete(given, d.name)
-			items, err := byKey(x)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %s: %w", b.Name(), d.name, err)
-			}
+			items := attrs[d.name]
 			for _, key := range slices.Sorted(maps.Keys(items)) {
 				f := query.Field{Scope: d.field.Scope, Name: key}
-				if hasService && f.Scope == "resource" && key == "service.name" {
-					return nil, fmt.Errorf("%s: service is resource[\"service.name\"]: give one of them", b.Name())
-				}
 				if err := add(fmt.Sprintf("%s[%q]", d.name, key), f, items[key]); err != nil {
 					return nil, err
 				}
