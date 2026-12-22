@@ -178,7 +178,7 @@ func TestSettledOutput(t *testing.T) {
 // its stages keep something of: no header and no file for the rest.
 func TestPerTraceSkipsUnselected(t *testing.T) {
 	dir := t.TempDir()
-	errorsOnly := []plan.Stage{{Kind: plan.StageWhere, Query: `span{ span:status = error }`}}
+	errorsOnly := []plan.Stage{{Kind: plan.StageWhere, Query: `span(status = "error")`}}
 	p := plan.Plan{Outputs: []plan.Output{
 		{Stages: errorsOnly, View: plan.View{Kind: plan.ViewTree}, Emit: plan.Settled,
 			Sink: plan.Sink{Kind: plan.SinkStdout}},
@@ -209,7 +209,7 @@ func TestPerTraceSkipsUnselected(t *testing.T) {
 // block for a trace with no row.
 func TestPerTraceTableSkipsEmpty(t *testing.T) {
 	p := plan.Plan{Outputs: []plan.Output{{
-		View: plan.View{Kind: plan.ViewTable, Select: `span{ span:status = error }`, Columns: []string{"span:name"}},
+		View: plan.View{Kind: plan.ViewTable, Select: `span(status = "error")`, Columns: []string{"name"}},
 		Emit: plan.Settled,
 		Sink: plan.Sink{Kind: plan.SinkStdout},
 	}}}

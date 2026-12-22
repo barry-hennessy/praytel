@@ -8,6 +8,7 @@ import (
 
 	"github.com/barry-hennessy/praytel/internal/plan"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 )
 
 // A check is a call at the top level of a script (or in a function it
@@ -55,7 +56,7 @@ func (c *compiler) neverSomeFn(kind string) builtinFn {
 		if err != nil {
 			return nil, err
 		}
-		q := query.Format(e)
+		q := selection.Format(e)
 		_, err = declare(th, b.Name(), plan.Check{Kind: kind, Select: q, Name: statement(kind, q, name)})
 		return sl.None, err
 	}
@@ -79,7 +80,7 @@ func (c *count) Truth() sl.Bool        { return sl.True }
 func (c *count) Hash() (uint32, error) { return 0, errors.New("unhashable: count") }
 
 func (c *count) statement() string {
-	return fmt.Sprintf("%s(%d, %s)", c.op, c.n, query.Format(c.sel))
+	return fmt.Sprintf("%s(%d, %s)", c.op, c.n, selection.Format(c.sel))
 }
 
 func (c *compiler) countFn(op string) builtinFn {
@@ -103,9 +104,9 @@ func (c *compiler) countFn(op string) builtinFn {
 			// takes it back if it is given there.
 			cv.decl, _ = declare(th, b.Name(), plan.Check{
 				Kind:   plan.CheckCount,
-				Select: query.Format(e),
+				Select: selection.Format(e),
 				Count:  &plan.Count{Op: op, N: n},
-				Name:   statement(op, fmt.Sprintf("%d, %s", n, query.Format(e)), name),
+				Name:   statement(op, fmt.Sprintf("%d, %s", n, selection.Format(e)), name),
 			})
 		}
 		return cv, nil
@@ -123,13 +124,13 @@ func (comp *compiler) everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwarg
 	if err != nil {
 		return nil, err
 	}
-	c := plan.Check{Kind: plan.CheckEvery, Anchor: query.Format(anchor)}
+	c := plan.Check{Kind: plan.CheckEvery, Anchor: selection.Format(anchor)}
 	var has string
 	if cv, ok := hv.(*count); ok {
 		if cv.decl != nil {
 			cv.decl.taken = true
 		}
-		c.Select = query.Format(cv.sel)
+		c.Select = selection.Format(cv.sel)
 		c.Count = &plan.Count{Op: cv.op, N: cv.n}
 		has = cv.statement()
 	} else {
@@ -137,7 +138,7 @@ func (comp *compiler) everyFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwarg
 		if err != nil {
 			return nil, err
 		}
-		c.Select = query.Format(sel)
+		c.Select = selection.Format(sel)
 		has = c.Select
 	}
 	c.Name = statement("every", c.Anchor+", has = "+has, name)
@@ -161,7 +162,7 @@ func (comp *compiler) alwaysFn(th *sl.Thread, b *sl.Builtin, args sl.Tuple, kwar
 	if err != nil {
 		return nil, err
 	}
-	c := plan.Check{Kind: plan.CheckAlways, Anchor: query.Format(anchor), Select: query.Format(sel)}
+	c := plan.Check{Kind: plan.CheckAlways, Anchor: selection.Format(anchor), Select: selection.Format(sel)}
 	c.Name = statement("always", c.Anchor+", "+c.Select, name)
 	_, err = declare(th, b.Name(), c)
 	return sl.None, err

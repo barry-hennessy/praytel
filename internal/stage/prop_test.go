@@ -13,6 +13,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
 	"github.com/barry-hennessy/praytel/internal/render/tui"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/stage"
 	"github.com/barry-hennessy/praytel/internal/view"
 )
@@ -151,7 +152,7 @@ func TestPropWhereStageFormsKeepTheSameLogs(t *testing.T) {
 		asALens := logIDs(throughLens(g.stage, g.run))
 
 		if !slices.Equal(onTheEvents, asALens) {
-			t.Fatalf("%s: on the events it keeps logs %v, as a lens %v\nevents:\n%s", query.Format(g.query), onTheEvents, asALens, g.run)
+			t.Fatalf("%s: on the events it keeps logs %v, as a lens %v\nevents:\n%s", selection.Format(g.query), onTheEvents, asALens, g.run)
 		}
 	})
 }
@@ -183,7 +184,7 @@ func TestPropWhatWhereSelectsTheTreeShows(t *testing.T) {
 
 		fail := func(format string, args ...any) {
 			t.Helper()
-			t.Fatalf("%s: "+format+"\nevents:\n%s", append(append([]any{query.Format(g.query)}, args...), g.run)...)
+			t.Fatalf("%s: "+format+"\nevents:\n%s", append(append([]any{selection.Format(g.query)}, args...), g.run)...)
 		}
 		onASelectedSpan := map[string]bool{}
 		for sp := range selected.Spans() {

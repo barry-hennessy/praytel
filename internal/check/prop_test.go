@@ -14,6 +14,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/proptest"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/view"
 )
 
@@ -28,24 +29,24 @@ func anyCheck(t *rapid.T) plan.Check {
 	c := plan.Check{
 		Kind:   rapid.SampledFrom([]string{plan.CheckNever, plan.CheckSome, plan.CheckEvery, plan.CheckAlways}).Draw(t, "check"),
 		Name:   "c",
-		Select: query.Format(proptest.AnyQuery(t)),
+		Select: selection.Format(proptest.AnyQuery(t)),
 	}
 	if c.Kind == plan.CheckEvery || c.Kind == plan.CheckAlways {
-		c.Anchor = query.Format(proptest.Selection(t, query.KindSpan))
+		c.Anchor = selection.Format(proptest.Selection(t, query.KindSpan))
 	}
 	return c
 }
 
 func never(q query.Expr) plan.Check {
-	return plan.Check{Kind: plan.CheckNever, Name: "c", Select: query.Format(q)}
+	return plan.Check{Kind: plan.CheckNever, Name: "c", Select: selection.Format(q)}
 }
 
 func some(q query.Expr) plan.Check {
-	return plan.Check{Kind: plan.CheckSome, Name: "c", Select: query.Format(q)}
+	return plan.Check{Kind: plan.CheckSome, Name: "c", Select: selection.Format(q)}
 }
 
 func count(op string, n int, q query.Expr) plan.Check {
-	return plan.Check{Kind: plan.CheckCount, Name: "c", Select: query.Format(q), Count: &plan.Count{Op: op, N: n}}
+	return plan.Check{Kind: plan.CheckCount, Name: "c", Select: selection.Format(q), Count: &plan.Count{Op: op, N: n}}
 }
 
 // describe writes a check as a script would.
@@ -186,11 +187,11 @@ func TestPropOnACompleteRunExactlyOneOfNeverAndSomePasses(t *testing.T) {
 
 		switch {
 		case neverQ == check.Incomplete || someQ == check.Incomplete:
-			t.Fatalf("%s: never is %s and some is %s on a run with nothing missing\nevents:\n%s", query.Format(g.query), neverQ, someQ, g.run)
+			t.Fatalf("%s: never is %s and some is %s on a run with nothing missing\nevents:\n%s", selection.Format(g.query), neverQ, someQ, g.run)
 		case neverQ == check.Pass && someQ == check.Pass:
-			t.Fatalf("%s: never and some both pass\nevents:\n%s", query.Format(g.query), g.run)
+			t.Fatalf("%s: never and some both pass\nevents:\n%s", selection.Format(g.query), g.run)
 		case neverQ == check.Fail && someQ == check.Fail && len(check.Anchors(g.query)) == 0:
-			t.Fatalf("%s: never and some both fail\nevents:\n%s", query.Format(g.query), g.run)
+			t.Fatalf("%s: never and some both fail\nevents:\n%s", selection.Format(g.query), g.run)
 		}
 	})
 }
@@ -206,10 +207,10 @@ func TestPropACountAgreesWithNeverAndSome(t *testing.T) {
 		atLeastOne := g.outcomeOf(t, count("at_least", 1, g.query))
 
 		if neverQ != exactlyNone {
-			t.Fatalf("%s: never is %s, exactly 0 is %s\nevents:\n%s", query.Format(g.query), neverQ, exactlyNone, g.run)
+			t.Fatalf("%s: never is %s, exactly 0 is %s\nevents:\n%s", selection.Format(g.query), neverQ, exactlyNone, g.run)
 		}
 		if someQ != atLeastOne {
-			t.Fatalf("%s: some is %s, at least 1 is %s\nevents:\n%s", query.Format(g.query), someQ, atLeastOne, g.run)
+			t.Fatalf("%s: some is %s, at least 1 is %s\nevents:\n%s", selection.Format(g.query), someQ, atLeastOne, g.run)
 		}
 	})
 }
@@ -225,7 +226,7 @@ type aCheckWithAnchors struct {
 
 func anyCheckOfACompleteRunAndItsAnchors(t *rapid.T) aCheckWithAnchors {
 	parse := func(text string) query.Expr {
-		q, err := query.Parse(text)
+		q, err := selection.Parse(text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +377,7 @@ type anAlwaysCheckOfARun struct {
 
 func anyAlwaysCheckOfAnyRun(t *rapid.T) anAlwaysCheckOfARun {
 	a, s, run := proptest.AnyQuery(t), proptest.AnyQuery(t), proptest.AnyRun(t)
-	c := plan.Check{Kind: plan.CheckAlways, Name: "c", Anchor: query.Format(a), Select: query.Format(s)}
+	c := plan.Check{Kind: plan.CheckAlways, Name: "c", Anchor: selection.Format(a), Select: selection.Format(s)}
 	refused := plan.Plan{Outputs: []plan.Output{{View: plan.View{Kind: plan.ViewCheck, Check: &c}, Emit: plan.Settled, Sink: plan.Sink{Kind: plan.SinkStderr}}}}.Validate() != nil
 	if logs := query.SelectsLogs(a) && query.SelectsLogs(s); refused != logs {
 		t.Fatalf("validation refuses %s: %t", describe(c), refused)

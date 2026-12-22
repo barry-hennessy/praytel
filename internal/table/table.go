@@ -11,6 +11,7 @@ import (
 	"github.com/barry-hennessy/praytel/internal/domain"
 	"github.com/barry-hennessy/praytel/internal/projection"
 	"github.com/barry-hennessy/praytel/internal/query"
+	"github.com/barry-hennessy/praytel/internal/selection"
 	"github.com/barry-hennessy/praytel/internal/view"
 )
 
@@ -30,16 +31,16 @@ var (
 // New compiles a table over the spans sel selects. With ndjson the rows
 // are JSON objects; otherwise tab-separated values under a header line.
 func New(sel string, columns []string, ndjson bool) (*View, error) {
-	e, err := query.Parse(sel)
+	e, err := selection.Parse(sel)
 	if err != nil {
 		return nil, err
 	}
 	v := &View{sel: e, columns: columns, ndjson: ndjson}
 	for _, c := range columns {
-		if err := query.CheckColumn(c); err != nil {
+		f, err := selection.Column(c)
+		if err != nil {
 			return nil, err
 		}
-		f, _ := query.ParseField(c, query.KindSpan)
 		v.fields = append(v.fields, f)
 	}
 	return v, nil
